@@ -366,6 +366,12 @@ flowchart LR
 - アプリで削除した原本由来の予定は、原本に残っていても再作成されない(削除記録 = 墓標。`UserUiSetting` のグローバル設定 `shared-sync:{normal|daily}:tombstones` に保存。保持期間 400 日は未承認の暫定値)。
 - 制限: 原本側が、アプリで編集済みの予定の内容を後から変えると、新しい内容の予定が別行として追加される(編集済みの行は自動では消えない)。
 
+### 見出しの赤(祝日など)の同期(要点)
+
+- 原本の週シートで、日付セルか曜日セルの文字色が赤の日を「赤の日」として、`UserUiSetting` のグローバル設定 `shared-sync:{normal|daily}:red-days`(YYYY-MM-DD の配列。保持 400 日)へ保存する。マイグレーション不要。同期のたびに、原本が扱う日付は原本どおりに更新し(赤でなくなれば外す)、原本に無い日は触らない。祝日の自動計算はしない。週・月の API は `redDays` を追加で返す(既存項目は不変)。
+- 他の全体設定と同じく、グローバル設定用ユーザー(`__MASTER_HUB_GLOBAL__`)が DB に存在する前提。保存に失敗しても予定の同期は止まらず、ログに警告を出す(赤の日が出ないだけ)。
+- デプロイ直後の反映: 受信済みの原本は内容(SHA-256)が同じ間は同期を省くため、この機能を入れただけでは再処理されない。そのため受信原本の同期キーに論理バージョン(`:v2`、`UPLOAD_SYNC_LOGIC_VERSION`)を付け、デプロイ後の最初のポーリングで1回だけ自動的に再処理される。反映されないときは、1時間ごとの念のための再同期を待つか、現場台帳画面の手動同期を実行する。
+
 ### 提案(未適用・承認後に実施)
 
 - `deploy.yml` でのトークン保持: 現状は本番ホストの `.env.production` に一度書けば引き継がれる(上記)。ホストを作り直しても復元できるようにするなら、GitHub Secrets に `PROD_SHARED_SYNC_UPLOAD_TOKEN` を登録し、`deploy.yml` の `env:` / `envs:` に追加して `append_env_if_set SHARED_SYNC_UPLOAD_TOKEN "${SHARED_SYNC_UPLOAD_TOKEN:-}"` を書く(Settings → Secrets and variables → Actions → New repository secret)。
