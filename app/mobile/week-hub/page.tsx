@@ -59,6 +59,7 @@ type ApiResponse = {
   days: string[];
   users: ApiUser[];
   grid: Record<string, Record<string, ApiCell>>;
+  redDays?: string[];
 };
 
 type SiteItem = {
@@ -479,14 +480,16 @@ function MobileWeekHubInner() {
   }, [weekStart]);
 
   const dayLabels = useMemo(() => {
+    const redDaySet = new Set(schedule?.redDays ?? []);
     return days.map((d, i) => ({
       key: toYmd(d),
       dow: DOW[i],
       dayNum: d.getDate(),
       isSat: i === 5,
       isSun: i === 6,
+      isRed: redDaySet.has(toYmd(d)),
     }));
-  }, [days]);
+  }, [days, schedule]);
   const visiblePersonalScheduleMonths = useMemo(
     () => Array.from(new Set(dayLabels.map((day) => day.key.slice(0, 7)))),
     [dayLabels],
@@ -1309,7 +1312,7 @@ function MobileWeekHubInner() {
                         <div
                           key={`header:${day.key}`}
                           className={`border-l border-zinc-200 bg-white px-2 py-3 text-center text-xs dark:border-zinc-800 dark:bg-black ${
-                            day.isSun
+                            day.isSun || day.isRed
                               ? 'text-red-600 dark:text-red-400'
                               : day.isSat
                                 ? 'text-blue-600 dark:text-blue-400'
@@ -1318,7 +1321,13 @@ function MobileWeekHubInner() {
                           style={{ minHeight: `${weekGridCellMinH}px` }}
                         >
                           <div>{day.dow}</div>
-                          <div className="mt-1 font-medium text-zinc-900 dark:text-zinc-100">{day.dayNum}</div>
+                          <div
+                            className={`mt-1 font-medium ${
+                              day.isRed ? 'text-red-600 dark:text-red-400' : 'text-zinc-900 dark:text-zinc-100'
+                            }`}
+                          >
+                            {day.dayNum}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1448,7 +1457,7 @@ function MobileWeekHubInner() {
                       <div className="flex items-center justify-between gap-3">
                         <div>
                           <div className="text-sm text-zinc-500 dark:text-zinc-400">{day.key}</div>
-                          <div className="font-medium">
+                          <div className={`font-medium ${day.isRed ? 'text-red-600 dark:text-red-400' : ''}`}>
                             {day.dow} {day.dayNum}日
                           </div>
                         </div>

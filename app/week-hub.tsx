@@ -136,6 +136,7 @@ type ApiResponse = {
   weekStart: string;
   users: ApiUser[];
   grid: Record<string, Record<string, ApiCell>>; // userId -> day(yyyy-mm-dd) -> cell
+  redDays?: string[]; // 原本の見出しが赤の日(祝日など)
 };
 
 type MonthApiResponse = {
@@ -144,6 +145,7 @@ type MonthApiResponse = {
   days: string[];
   users: ApiUser[];
   grid: Record<string, Record<string, ApiCell>>;
+  redDays?: string[];
 };
 
 type YearSummaryApiResponse = {
@@ -3550,17 +3552,20 @@ function WeekHubInner() {
   const effectiveAutoFillUserId = selectedUserId ?? autoFillUserIdByContact;
 
   const dayLabels = useMemo(() => {
+    const redDaySet = new Set(data?.ok ? (data.redDays ?? []) : []);
     return days.map((d, i) => ({
       key: toYmd(d),
       dow: DOW[i],
       dayNum: d.getDate(),
       isSat: i === 5,
       isSun: i === 6,
+      isRed: redDaySet.has(toYmd(d)),
     }));
-  }, [days]);
+  }, [days, data]);
 
   const monthDayLabels = useMemo(() => {
-    if (!monthData?.ok) return [] as Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean }>;
+    if (!monthData?.ok) return [] as Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean; isRed: boolean }>;
+    const redDaySet = new Set(monthData.redDays ?? []);
     return monthData.days.map((ymd) => {
       const d = new Date(`${ymd}T00:00:00`);
       const dow0Sun = d.getDay();
@@ -3571,6 +3576,7 @@ function WeekHubInner() {
         dayNum: d.getDate(),
         isSat: dow0Sun === 6,
         isSun: dow0Sun === 0,
+        isRed: redDaySet.has(ymd),
       };
     });
   }, [monthData]);
@@ -5361,7 +5367,7 @@ function WeekGrid({
   setSiteSuggestions,
   suggestionLoading,
 }: {
-  dayLabels: Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean }>;
+  dayLabels: Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean; isRed: boolean }>;
   data: ApiResponse | null;
   personalScheduleSummaryByUser: Record<string, Record<string, PersonalScheduleSummaryDay>>;
   weekStart: Date;
@@ -5543,7 +5549,7 @@ function WeekGrid({
                 <div
                   key={d.key}
                   className={`pointer-events-none border-l border-zinc-400 bg-white px-2 py-2 text-xs font-medium dark:border-zinc-600 dark:bg-black ${
-                    d.isSun
+                    d.isSun || d.isRed
                       ? 'text-red-600 dark:text-red-400'
                       : d.isSat
                         ? 'text-blue-600 dark:text-blue-400'
@@ -5694,7 +5700,7 @@ function MonthGrid({
   onPrevMonth: () => void;
   onNextMonth: () => void;
   onToday: () => void;
-  dayLabels: Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean }>;
+  dayLabels: Array<{ key: string; dow: string; dayNum: number; isSat: boolean; isSun: boolean; isRed: boolean }>;
   data: MonthApiResponse | null;
   apiKind: 'NORMAL' | 'DAILY';
   gridLayout: GridLayout;
@@ -5815,7 +5821,7 @@ function MonthGrid({
                 <div
                   key={d.key}
                   className={`pointer-events-none border-l border-zinc-400 bg-white px-2 py-2 text-xs font-medium dark:border-zinc-600 dark:bg-black ${
-                    d.isSun
+                    d.isSun || d.isRed
                       ? 'text-red-600 dark:text-red-400'
                       : d.isSat
                         ? 'text-blue-600 dark:text-blue-400'
