@@ -13,6 +13,7 @@ import {
 } from '@/shared/schedule-cell-entry';
 import { prisma } from '@/server/db/prisma';
 import { listVisibleScheduleUsers } from '@/server/schedule-user-order';
+import { readSyncRedDays } from '@/server/shared-sync-red-days';
 
 export const runtime = 'nodejs';
 
@@ -351,7 +352,8 @@ export async function GET(request: Request) {
     `[perf][api/schedule/week] users=${usersElapsedMs}ms entries=${entriesElapsedMs}ms total=${totalElapsedMs}ms userCount=${users.length} entryCount=${entries.length}`,
   );
 
-  return Response.json({ ok: true, weekStart: toYmd(weekStart), days, users, grid }, {
+  const redDays = (await readSyncRedDays(kind)).filter((day) => days.includes(day));
+  return Response.json({ ok: true, weekStart: toYmd(weekStart), days, users, grid, redDays }, {
     headers: {
       ...NO_STORE_HEADERS,
       'Server-Timing': `users;dur=${usersElapsedMs}, entries;dur=${entriesElapsedMs}, total;dur=${totalElapsedMs}`,

@@ -56,3 +56,34 @@ test('希望休み・休みも原本の文言のまま予定として取り込�
     ['2026-11-17', ['休み']],
   ]);
 });
+
+function paint(sheet: XLSX.WorkSheet, address: string, rgb: string) {
+  (sheet[address] as unknown as Record<string, unknown>).mhFont = { rgb, palette: { theme: [], indexed: [] } };
+}
+
+test('見出しの赤の日: 日付セルか曜日セルのどちらかが赤なら赤の日(祝日・日曜)、土曜は赤でなければ赤にしない', () => {
+  const sheet = weekSheet(serial(2026, 11, 23), []);
+  paint(sheet, 'B2', 'FF0000'); // 11/23 日付セルだけ赤
+  paint(sheet, 'C3', 'FF0000'); // 11/24 曜日セルだけ赤
+  paint(sheet, 'D2', 'FF0000'); // 11/25 両方赤
+  paint(sheet, 'D3', 'FF0000');
+  paint(sheet, 'E2', '000000'); // 11/26 どちらも赤でない
+  paint(sheet, 'G3', '000000'); // 11/28 土曜は黒
+  paint(sheet, 'H3', 'FF0000'); // 11/29 日曜(曜日セルが赤)
+  const { headerDays, redDays } = mod.extractWorkTable(bookOf(sheet), new Date(2026, 10, 19));
+  assert.deepEqual(headerDays, ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29']);
+  assert.deepEqual(redDays, ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-29']);
+});
+
+test('見出しの赤の日: 赤が無い週は赤の日なし(原本が正)、日付見出しの無いシートは何も返さない。再抽出しても同じ(冪等)', () => {
+  const plain = bookOf(weekSheet(serial(2026, 11, 30), []));
+  const first = mod.extractWorkTable(plain, new Date(2026, 10, 19));
+  assert.equal(first.headerDays.length, 7);
+  assert.deepEqual(first.redDays, []);
+  const second = mod.extractWorkTable(plain, new Date(2026, 10, 19));
+  assert.deepEqual([second.headerDays, second.redDays], [first.headerDays, first.redDays]);
+
+  const noDates = bookOf(XLSX.utils.aoa_to_sheet([['メモ'], ['甲', '乙']]));
+  const empty = mod.extractWorkTable(noDates, new Date(2026, 10, 19));
+  assert.deepEqual([empty.headerDays, empty.redDays], [[], []]);
+});

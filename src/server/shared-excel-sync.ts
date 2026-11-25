@@ -14,6 +14,8 @@ import { normalizeTextStrippingReadingParens } from '@/shared/site-lookup';
 import { describeSharedFolderAccessFailure } from '@/shared/shared-sync-health';
 import { buildSuppressionSet, isAppEditedSyncMeta, isSuppressedByTombstone } from '@/shared/shared-sync-protection';
 import { readSyncTombstones } from '@/server/shared-sync-tombstones';
+import { saveSyncRedDays } from '@/server/shared-sync-red-days';
+import { isRedHeaderDay } from '@/shared/shared-sync-red-days';
 import { getUploadedWorkTableFile } from '@/server/shared-upload';
 import { tryAcquireSharedSyncLock, type SharedSyncScope } from '@/server/shared-sync-lock';
 import { recordSharedSyncStatus } from '@/server/shared-sync-status';
@@ -740,6 +742,7 @@ function extractWorkTableRowsFromMatrix(
   grid: unknown[][],
   baseDate: Date,
   coveredDays: Set<string>,
+  header: { days: Set<string>; redDays: Set<string> },
 ): WorkTableRow[] {
   // Week-matrix format: first column is assignee, date headers are on one row.
   const rows: WorkTableRow[] = [];
@@ -769,6 +772,11 @@ function extractWorkTableRowsFromMatrix(
     const headerDay = alignYmdToWeekday(parsed, (grid[headerRowIndex + 1] ?? [])[col], baseDate);
     dayByCol.set(col, headerDay);
     coveredDays.add(headerDay);
+    // 日付セルと曜日セルの文字色(祝日・日曜は赤)。どちらかが赤ならその日は赤の日
+    header.days.add(headerDay);
+    const dateRed = isRedRgb(getCellFont(cellAt(headerRowIndex, col))?.rgb);
+    const weekdayRed = isRedRgb(getCellFont(cellAt(headerRowIndex + 1, col))?.rgb);
+    if (isRedHeaderDay(dateRed, weekdayRed)) header.redDays.add(headerDay);
   }
 
   let emptyRun = 0;
@@ -812,6 +820,10 @@ export type WorkTableExtraction = {
   rows: WorkTableRow[];
   /** 原本が扱っている日の範囲(最小日〜最大日。予定のある日だけではない)。日付が読めない場合は null */
   coveredRange: { minDay: string; maxDay: string } | null;
+  /** 週シートの日付見出しを読めた日(赤でない日も含む)。赤の日の保存は、この日だけを原本が正として更新する */
+  headerDays: string[];
+  /** headerDays のうち、日付セルか曜日セルが赤い日(祝日・日曜など) */
+  redDays: string[];
 };
 
 export function extractWorkTableRows(workbook: XLSX.WorkBook, baseDate: Date = new Date()): WorkTableRow[] {
@@ -821,6 +833,7 @@ export function extractWorkTableRows(workbook: XLSX.WorkBook, baseDate: Date = n
 export function extractWorkTable(workbook: XLSX.WorkBook, baseDate: Date = new Date()): WorkTableExtraction {
   const rows: WorkTableRow[] = [];
   const coveredDays = new Set<string>();
+  const header = { days: new Set<string>(), redDays: new Set<string>() };
 
   for (const sheetName of workbook.SheetNames ?? []) {
     const sheet = workbook.Sheets[sheetName];
@@ -883,7 +896,7 @@ export function extractWorkTable(workbook: XLSX.WorkBook, baseDate: Date = new D
     }
 
     if (sheetRows.length === 0) {
-      sheetRows.push(...extractWorkTableRowsFromMatrix(sheet, grid, baseDate, coveredDays));
+      sheetRows.push(...extractWorkTableRowsFromMatrix(sheet, grid, baseDate, coveredDays, header));
     }
     rows.push(...sheetRows);
   }
@@ -915,6 +928,8 @@ export function extractWorkTable(workbook: XLSX.WorkBook, baseDate: Date = new D
   return {
     rows: deduped,
     coveredRange: sortedDays.length > 0 ? { minDay: sortedDays[0], maxDay: sortedDays[sortedDays.length - 1] } : null,
+    headerDays: Array.from(header.days).sort(),
+    redDays: Array.from(header.redDays).sort(),
   };
 }
 
@@ -1405,6 +1420,10 @@ export async function getSharedWorkSlipFile(): Promise<{ filePath: string; fileN
   return files.workSlip ? { filePath: files.workSlip.filePath, fileName: files.workSlip.fileName, mtimeMs: files.workSlip.mtimeMs } : null;
 }
 
+// 受信した原本は内容が同じ間は同期を省く。同期の読み取り内容を増やした配備後に、同じ原本をもう1度処理させるために上げる。
+// v2: 日付見出しの赤(祝日・日曜など)の同期を追加
+const UPLOAD_SYNC_LOGIC_VERSION = 2;
+
 export async function getSharedSyncSourceVersion(input: {
   kind: SiteKind;
   targetTerm?: number | null;
@@ -1420,7 +1439,7 @@ export async function getSharedSyncSourceVersion(input: {
   const bookMeta = needLedger ? await getCurrentMeta() : null;
   const hasSources = (!needSchedule || !!files.workTable) && (!needLedger || !!bookMeta || !!files.workSlip);
   const scheduleKey = files.workTable?.uploadSha256
-    ? `upload:${files.workTable.uploadSha256}`
+    ? `upload:${files.workTable.uploadSha256}:v${UPLOAD_SYNC_LOGIC_VERSION}`
     : `${files.workTable?.fileName ?? ''}|${workTableMtimeMs ?? 0}|${files.workTable?.sizeBytes ?? 0}`;
   const ledgerKey = bookMeta ? `book:v${bookMeta.version}` : `${files.workSlip?.fileName ?? ''}|${workSlipMtimeMs ?? 0}`;
   const key = !hasSources ? null : [input.kind, needSchedule ? scheduleKey : null, needLedger ? ledgerKey : null].filter((x) => x != null).join('|');
@@ -1510,6 +1529,7 @@ async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSync
   const warnings: string[] = [];
   let scheduleRows: WorkTableRow[] = [];
   let coveredRange: WorkTableExtraction['coveredRange'] = null;
+  let headerRed: { days: string[]; redDays: string[] } = { days: [], redDays: [] };
   const workTableFileName = workTableFile?.fileName ?? '';
   if (workTableFile) {
     const workTableBook = await readWorkbookWithRetry(workTableFile.filePath, { fontColors: true });
@@ -1517,6 +1537,7 @@ async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSync
     const workTable = extractWorkTable(workTableBook, new Date(workTableFile.mtimeMs));
     scheduleRows = workTable.rows;
     coveredRange = workTable.coveredRange;
+    headerRed = { days: workTable.headerDays, redDays: workTable.redDays };
   }
   let ledgerRows: WorkSlipLedgerRow[] = [];
   let ledgerSheets: WorkSlipLedgerSheets | null = null;
@@ -1618,6 +1639,7 @@ async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSync
       kind,
       scheduleRows,
       coveredRange,
+      headerRed,
       workTableFileName,
       counts,
       warnings,
@@ -1888,12 +1910,18 @@ async function syncScheduleEntries(args: {
   kind: SiteKind;
   scheduleRows: WorkTableRow[];
   coveredRange: WorkTableExtraction['coveredRange'];
+  headerRed: { days: string[]; redDays: string[] };
   workTableFileName: string;
   counts: SharedSyncCounts;
   warnings: string[];
 }): Promise<void> {
-  const { kind, scheduleRows, coveredRange, workTableFileName, counts, warnings } = args;
+  const { kind, scheduleRows, coveredRange, headerRed, workTableFileName, counts, warnings } = args;
   const unknownAssigneeNames = new Set<string>();
+
+  // 見出しの赤の日(祝日・日曜など)。失敗しても予定の同期は続ける
+  if (await saveSyncRedDays(kind, headerRed)) {
+    console.info(`[shared-sync] header red days updated: kind=${kind} red=${headerRed.redDays.length}/${headerRed.days.length}`);
+  }
 
   const users = await listSharedSyncUsers(prisma, kind);
   const globalOrder = await readGlobalScheduleUserOrder(kind);

@@ -13,6 +13,7 @@ import {
 } from '@/shared/schedule-cell-entry';
 import { prisma } from '@/server/db/prisma';
 import { listVisibleScheduleUsers } from '@/server/schedule-user-order';
+import { readSyncRedDays } from '@/server/shared-sync-red-days';
 
 export const runtime = 'nodejs';
 
@@ -331,8 +332,10 @@ export async function GET(request: Request) {
     }
   }
 
+  const redDaySet = new Set(days);
+  const redDays = (await readSyncRedDays(kind)).filter((day) => redDaySet.has(day));
   return Response.json(
-    { ok: true, month: `${base.getFullYear()}-${pad2(base.getMonth() + 1)}`, days, users, grid },
+    { ok: true, month: `${base.getFullYear()}-${pad2(base.getMonth() + 1)}`, days, users, grid, redDays },
     { headers: NO_STORE_HEADERS },
   );
 }
