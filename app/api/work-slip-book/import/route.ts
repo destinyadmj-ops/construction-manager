@@ -1,9 +1,10 @@
 import { gunzipLimited } from '@/server/gzip-body';
 import { getSharedWorkSlipFile } from '@/server/shared-excel-sync';
-import { getCurrentMeta, readVersion, saveVersion, snapshotFromExcelBuffer, snapshotFromExcelFile, WorkSlipBookConflictError } from '@/server/work-slip-book';
+import { getCurrentMeta, readVersion, saveVersion, snapshotFromExcelBuffer, snapshotFromExcelFile, WorkSlipBookConflictError, writeSyncBaseline } from '@/server/work-slip-book';
 import { guardWorkSlipBook } from '@/server/work-slip-book-auth';
 import { reflectBookToLedgerInBackground } from '@/server/work-slip-book-reflect';
 import { mergeImportedValues } from '@/shared/work-slip-book-convert';
+import { hashAllTabs } from '@/shared/work-slip-book-sync';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -47,13 +48,16 @@ export async function POST(request: Request) {
 
     const meta = await getCurrentMeta();
     const base = meta ? await readVersion(meta.version) : null;
+    const next = base ? mergeImportedValues(base, snapshot) : snapshot;
     const saved = await saveVersion({
-      snapshot: base ? mergeImportedValues(base, snapshot) : snapshot,
+      snapshot: next,
       baseVersion: base && meta ? meta.version : null,
       user: guard.user,
       source,
       sourceFileName,
     });
+    // 取込直後の内容を「最後に取り込んだ状態」として記録する(会社PCからの定時同期がアプリ側の編集を検出する基準)
+    await writeSyncBaseline(hashAllTabs(next)).catch(() => undefined);
     reflectBookToLedgerInBackground();
     return Response.json({ ok: true, meta: saved });
   } catch (error) {

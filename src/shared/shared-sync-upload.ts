@@ -1,6 +1,16 @@
 // 会社PCから送られてくる原本(作業表☆)の検証と、送信が止まっていないかの判定(web/worker/テスト共通の純粋関数)。
 export const UPLOAD_MAX_BYTES_DEFAULT = 25 * 1024 * 1024;
 export const WORK_TABLE_NAME_KEY = '作業表☆';
+export const WORK_SLIP_UPLOAD_NAME_KEY = '作業伝票';
+
+export type UploadKind = 'worktable' | 'slip';
+
+export function uploadKindOfFileName(fileName: string): UploadKind | null {
+  const name = fileName.normalize('NFKC').trim();
+  if (name.startsWith(WORK_TABLE_NAME_KEY)) return 'worktable';
+  if (name.includes(WORK_SLIP_UPLOAD_NAME_KEY)) return 'slip';
+  return null;
+}
 export const AGENT_SILENT_MS = 45 * 60_000;
 
 export type UploadMeta = {
@@ -22,7 +32,9 @@ export function validateUploadFileName(fileName: string): UploadCheck {
   if (!name || name.length > 200 || /[\\/\u0000-\u001f]/.test(name)) return { ok: false, status: 400, error: 'ファイル名が不正です' };
   const lower = name.toLowerCase();
   if (!lower.endsWith('.xlsx') && !lower.endsWith('.xls')) return { ok: false, status: 415, error: 'Excel(.xlsx/.xls)以外は受け付けません' };
-  if (!name.startsWith(WORK_TABLE_NAME_KEY)) return { ok: false, status: 400, error: `ファイル名が「${WORK_TABLE_NAME_KEY}」で始まる原本のみ受け付けます` };
+  if (!uploadKindOfFileName(name)) {
+    return { ok: false, status: 400, error: `ファイル名が「${WORK_TABLE_NAME_KEY}」で始まる、または「${WORK_SLIP_UPLOAD_NAME_KEY}」を含む原本のみ受け付けます` };
+  }
   return { ok: true };
 }
 

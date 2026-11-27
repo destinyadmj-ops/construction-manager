@@ -6,6 +6,7 @@ import {
   UPLOAD_MAX_BYTES_DEFAULT,
   validateUploadBytes,
   validateUploadFileName,
+  uploadKindOfFileName,
 } from '@/shared/shared-sync-upload';
 
 export const runtime = 'nodejs';
@@ -105,7 +106,8 @@ export async function GET(request: Request) {
   if (auth.via !== 'agent') return json({ ok: false, error: 'Unauthorized' }, 401);
 
   await recordAgentContact(agentHost(request));
-  const meta = await readUploadMeta();
+  const kind = new URL(request.url).searchParams.get('kind') === 'slip' ? 'slip' : 'worktable';
+  const meta = await readUploadMeta(kind);
   return json({ ok: true, hasFile: !!meta, sha256: meta?.sha256 ?? null, fileName: meta?.fileName ?? null, receivedAt: meta?.receivedAt ?? null }, 200);
 }
 
@@ -126,6 +128,7 @@ export async function POST(request: Request) {
   }
   const nameCheck = validateUploadFileName(fileName);
   if (!nameCheck.ok) return json({ ok: false, error: nameCheck.error }, nameCheck.status);
+  const kind = uploadKindOfFileName(fileName) ?? 'worktable';
   const bytesCheck = validateUploadBytes(body, limit);
   if (!bytesCheck.ok) return json({ ok: false, error: bytesCheck.error }, bytesCheck.status);
 
@@ -141,11 +144,11 @@ export async function POST(request: Request) {
 
   if (auth.via === 'agent') await recordAgentContact(agentHost(request));
 
-  const previous = await readUploadMeta();
+  const previous = await readUploadMeta(kind);
   if (previous?.sha256 === sha256) return json({ ok: true, changed: false, sha256, receivedAt: previous.receivedAt }, 200);
 
-  const meta = await saveUpload({ bytes: body, fileName: fileName.normalize('NFKC').trim(), sourceMtimeMs: Math.floor(mtime), via: auth.via });
+  const meta = await saveUpload({ bytes: body, fileName: fileName.normalize('NFKC').trim(), sourceMtimeMs: Math.floor(mtime), via: auth.via, kind });
   if (!meta) return json({ ok: false, error: '保存先(Redis)に接続できません' }, 503);
-  console.log(`[shared-upload] received via=${auth.via} size=${meta.sizeBytes} sha256=${sha256.slice(0, 12)}`);
+  console.log(`[shared-upload] received via=${auth.via} kind=${kind} size=${meta.sizeBytes} sha256=${sha256.slice(0, 12)}`);
   return json({ ok: true, changed: true, sha256, receivedAt: meta.receivedAt }, 200);
 }

@@ -4,6 +4,7 @@ import { QUEUE_NAMES, getSharedSyncQueue, getSharedSyncScheduleQueue } from './q
 import { SharedSyncError, getSharedSyncSourceVersion, runSharedSync } from '@/server/shared-excel-sync';
 import { recordSharedPollerTick } from '@/server/shared-sync-status';
 import { markUploadSynced, readUploadSynced } from '@/server/shared-upload';
+import { syncWorkSlipBookFromUpload } from '@/server/work-slip-book-sync';
 import { UNCHANGED_RESYNC_MS } from '@/shared/shared-sync-health';
 
 export function startRemindersWorker() {
@@ -101,6 +102,20 @@ export function startSharedSyncScheduleWorker() {
   return createSharedSyncWorker(QUEUE_NAMES.sharedSyncSchedule);
 }
 
+// 会社PCから受信した作業伝票をブックへ反映する(失敗しても台帳反映の周期は止めない)
+async function syncBookFromUploadSafely() {
+  try {
+    const result = await syncWorkSlipBookFromUpload();
+    if (result.status === 'done') {
+      console.log(`[worker][book-sync] synced=${result.synced.length} unchanged=${result.unchanged.length} skippedEdited=${result.skippedEdited.length}${result.warnings.length > 0 ? ` warnings=${JSON.stringify(result.warnings)}` : ''}`);
+    } else if (result.status === 'no-book' || result.status === 'conflict') {
+      console.warn(`[worker][book-sync] skipped: ${result.status}`);
+    }
+  } catch (error) {
+    console.error(`[worker][book-sync] failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 function startScopePoller(scope: Exclude<SharedSyncScope, 'all'>, queue: ReturnType<typeof getSharedSyncQueue>, intervalMs: number) {
   const kinds: Array<'NORMAL' | 'DAILY'> = ['NORMAL', 'DAILY'];
   let polling = false;
@@ -112,6 +127,7 @@ function startScopePoller(scope: Exclude<SharedSyncScope, 'all'>, queue: ReturnT
     if (polling) return;
     polling = true;
     try {
+      if (scope === 'ledger') await syncBookFromUploadSafely();
       for (const kind of kinds) {
         const targetTerm = parseTargetTermByKind(kind);
         try {

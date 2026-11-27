@@ -28,6 +28,7 @@ export class WorkSlipBookConflictError extends Error {
 const bookDir = () => path.join(getStorageBaseDir(), 'work-slip-book');
 const versionFile = (version: number) => path.join(bookDir(), `v${String(version).padStart(6, '0')}.json`);
 const metaFile = () => path.join(bookDir(), 'current.json');
+const baselineFile = () => path.join(bookDir(), 'sync-baseline.json');
 
 async function writeAtomic(target: string, content: string) {
   const tmp = `${target}.${process.pid}.tmp`;
@@ -49,6 +50,20 @@ export async function readVersion(version: number): Promise<WorkSlipBookSnapshot
   } catch {
     return null;
   }
+}
+
+// 会社PCの作業伝票を最後に反映した時点の、タブごとの内容ハッシュ(アプリ側の編集検出に使う)
+export async function readSyncBaseline(): Promise<Record<string, string> | null> {
+  try {
+    return JSON.parse(await readFile(baselineFile(), 'utf8')) as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeSyncBaseline(tabs: Record<string, string>): Promise<void> {
+  await mkdir(bookDir(), { recursive: true });
+  await writeAtomic(baselineFile(), JSON.stringify(tabs));
 }
 
 export async function listVersions(): Promise<number[]> {

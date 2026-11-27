@@ -4,6 +4,7 @@ import {
   evaluateUploadHealth,
   extensionOfUpload,
   isUploadBusinessHours,
+  uploadKindOfFileName,
   validateUploadBytes,
   validateUploadFileName,
   type UploadMeta,
@@ -11,13 +12,17 @@ import {
 
 const zip = (n = 10) => Uint8Array.from([0x50, 0x4b, 0x03, 0x04, ...Array(n).fill(1)]);
 
-test('ファイル名: 作業表☆で始まる Excel だけ受け付ける', () => {
+test('ファイル名: 作業表☆で始まる、または作業伝票を含む Excel だけ受け付ける', () => {
   assert.equal(validateUploadFileName('作業表☆.xlsx').ok, true);
   assert.equal(validateUploadFileName('作業表☆2026.XLS').ok, true);
   assert.equal(validateUploadFileName('見積.xlsx').ok, false);
   assert.equal(validateUploadFileName('作業表☆.csv').ok, false);
   assert.equal(validateUploadFileName('../作業表☆.xlsx').ok, false);
   assert.equal(validateUploadFileName('').ok, false);
+  assert.equal(validateUploadFileName('第32期作業伝票.xls').ok, true);
+  assert.equal(uploadKindOfFileName('第32期作業伝票.xls'), 'slip');
+  assert.equal(uploadKindOfFileName('作業表☆.xlsx'), 'worktable');
+  assert.equal(uploadKindOfFileName('見積.xlsx'), null);
 });
 
 test('中身: ZIP/OLE の先頭バイトだけ受け付け、空・巨大は拒否する', () => {

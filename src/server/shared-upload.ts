@@ -3,13 +3,17 @@ import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withRedis } from '@/server/shared-sync-status';
-import { extensionOfUpload, type AgentContact, type UploadMeta } from '@/shared/shared-sync-upload';
+import { extensionOfUpload, type AgentContact, type UploadKind, type UploadMeta } from '@/shared/shared-sync-upload';
 
-// 会社PCから受け取った原本(作業表☆)を Redis に保存し、worker/web が読める一時ファイルとして取り出す。
-const META_KEY = 'masterhub:shared-upload:worktable:meta';
-const DATA_KEY = 'masterhub:shared-upload:worktable:data';
+// 会社PCから受け取った原本(作業表☆ / 作業伝票)を Redis に保存し、worker/web が読める一時ファイルとして取り出す。
 const AGENT_KEY = 'masterhub:shared-upload:agent';
 const KEEP_SECONDS = 90 * 24 * 60 * 60;
+
+// 作業表☆は既存のキー名を維持する(配備前後で受信済みの原本を失わない)
+const KEYS: Record<UploadKind, { meta: string; data: string; dir: string }> = {
+  worktable: { meta: 'masterhub:shared-upload:worktable:meta', data: 'masterhub:shared-upload:worktable:data', dir: 'masterhub-shared-upload' },
+  slip: { meta: 'masterhub:shared-upload:slip:meta', data: 'masterhub:shared-upload:slip:data', dir: 'masterhub-shared-upload-slip' },
+};
 
 export type UploadedWorkTable = {
   filePath: string;
@@ -34,8 +38,8 @@ function parseJson<T>(text: string | null): T | null {
   }
 }
 
-export async function readUploadMeta(): Promise<UploadMeta | null> {
-  return (await withRedis(async (redis) => parseJson<UploadMeta>(await redis.get(META_KEY)))) ?? null;
+export async function readUploadMeta(kind: UploadKind = 'worktable'): Promise<UploadMeta | null> {
+  return (await withRedis(async (redis) => parseJson<UploadMeta>(await redis.get(KEYS[kind].meta)))) ?? null;
 }
 
 export async function readAgentContact(): Promise<AgentContact | null> {
@@ -50,7 +54,8 @@ export async function recordAgentContact(host: string | null): Promise<void> {
   });
 }
 
-export async function saveUpload(input: { bytes: Uint8Array; fileName: string; sourceMtimeMs: number; via: UploadMeta['via'] }): Promise<UploadMeta | null> {
+export async function saveUpload(input: { bytes: Uint8Array; fileName: string; sourceMtimeMs: number; via: UploadMeta['via']; kind?: UploadKind }): Promise<UploadMeta | null> {
+  const keys = KEYS[input.kind ?? 'worktable'];
   const meta: UploadMeta = {
     sha256: sha256Hex(input.bytes),
     fileName: input.fileName,
@@ -60,22 +65,22 @@ export async function saveUpload(input: { bytes: Uint8Array; fileName: string; s
     via: input.via,
   };
   const saved = await withRedis(async (redis) => {
-    await redis.multi().set(DATA_KEY, Buffer.from(input.bytes), 'EX', KEEP_SECONDS).set(META_KEY, JSON.stringify(meta), 'EX', KEEP_SECONDS).exec();
+    await redis.multi().set(keys.data, Buffer.from(input.bytes), 'EX', KEEP_SECONDS).set(keys.meta, JSON.stringify(meta), 'EX', KEEP_SECONDS).exec();
     return true;
   });
   return saved ? meta : null;
 }
 
-function uploadDir() {
-  return join(tmpdir(), 'masterhub-shared-upload');
+function uploadDir(kind: UploadKind) {
+  return join(tmpdir(), KEYS[kind].dir);
 }
 
 // 最新の受信ファイルを一時ファイルとして用意する(同じ内容なら再利用し、Redis から本体を読まない)
-export async function getUploadedWorkTableFile(): Promise<UploadedWorkTable | null> {
-  const meta = await readUploadMeta();
+export async function getUploadedFile(kind: UploadKind): Promise<UploadedWorkTable | null> {
+  const meta = await readUploadMeta(kind);
   if (!meta) return null;
   const extension = extensionOfUpload(meta.fileName);
-  const dir = uploadDir();
+  const dir = uploadDir(kind);
   const filePath = join(dir, `${meta.sha256}${extension}`);
   const base: UploadedWorkTable = {
     filePath,
@@ -89,7 +94,7 @@ export async function getUploadedWorkTableFile(): Promise<UploadedWorkTable | nu
   const exists = await stat(filePath).then((s) => s.size === meta.sizeBytes, () => false);
   if (exists) return base;
 
-  const data = await withRedis(async (redis) => redis.getBuffer(DATA_KEY));
+  const data = await withRedis(async (redis) => redis.getBuffer(KEYS[kind].data));
   if (!data || sha256Hex(data) !== meta.sha256) return null;
   await mkdir(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
@@ -103,6 +108,10 @@ export async function getUploadedWorkTableFile(): Promise<UploadedWorkTable | nu
     // best effort
   }
   return base;
+}
+
+export function getUploadedWorkTableFile(): Promise<UploadedWorkTable | null> {
+  return getUploadedFile('worktable');
 }
 
 // 同じ原本(同じ識別値)を最後に同期した記録。変化が無い間は同期を省くために使う。

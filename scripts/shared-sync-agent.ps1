@@ -26,6 +26,8 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 function J([int[]]$codes) { -join ($codes | ForEach-Object { [char]$_ }) }
 # work table file name prefix: U+4F5C U+696D U+8868 U+2606
 $WorkTablePrefix = J @(0x4F5C, 0x696D, 0x8868, 0x2606)
+# work slip file name keyword: U+4F5C U+696D U+4F1D U+7968
+$WorkSlipKey = J @(0x4F5C, 0x696D, 0x4F1D, 0x7968)
 # default shared folder: \\192.168.0.210\guest\ + (U+5171 U+6709 U+30D5 U+30A9 U+30EB U+30C0)
 $DefaultSourceDir = '\\192.168.0.210\guest\' + (J @(0x5171, 0x6709, 0x30D5, 0x30A9, 0x30EB, 0x30C0))
 $MaxBytes = 25MB
@@ -101,6 +103,15 @@ function Find-WorkTable([string]$dir) {
   return ($items | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
 }
 
+# work slip: file name contains the keyword (the work table prefix is excluded). Newest one wins.
+function Find-WorkSlip([string]$dir) {
+  $items = Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Where-Object {
+    $_.Name -notlike '~$*' -and -not $_.Name.StartsWith('.') -and
+    $_.Name.Contains($WorkSlipKey) -and -not $_.Name.StartsWith($WorkTablePrefix) -and ($_.Extension -eq '.xlsx' -or $_.Extension -eq '.xls')
+  }
+  return ($items | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+}
+
 # Open read-only and let other programs keep editing the file (FileShare.ReadWrite|Delete). Read into memory.
 function Read-FileBytes([string]$path) {
   $fs = New-Object System.IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
@@ -138,30 +149,44 @@ function Invoke-Once {
 
   # heartbeat first: also tells us which content the server already has
   $remote = Invoke-WithRetry { Invoke-Api 'GET' $endpoint $headers $null } 'heartbeat'
+  $remoteSlip = $null
+  try { $remoteSlip = Invoke-WithRetry { Invoke-Api 'GET' ($endpoint + '?kind=slip') $headers $null } 'heartbeat(slip)' } catch { }
 
-  $file = $null
-  try { $file = Find-WorkTable $SourceDir } catch {
-    Write-Log ('shared folder is not readable: {0} ({1})' -f $SourceDir, $_.Exception.Message)
-    return 2
+  $exit = 0
+  foreach ($target in @(
+      @{ Label = 'work-table'; Finder = ${function:Find-WorkTable}; Remote = $remote },
+      @{ Label = 'work-slip'; Finder = ${function:Find-WorkSlip}; Remote = $remoteSlip })) {
+    # the work slip is optional: an old server (no slip support) or a missing file must not stop the work table
+    if (-not $target.Remote -and $target.Label -eq 'work-slip') { continue }
+    $file = $null
+    try { $file = & $target.Finder $SourceDir } catch {
+      Write-Log ('shared folder is not readable: {0} ({1})' -f $SourceDir, $_.Exception.Message)
+      return 2
+    }
+    if (-not $file) { Write-Log ('no {0} file found in {1}' -f $target.Label, $SourceDir); if ($target.Label -eq 'work-table') { $exit = 2 }; continue }
+
+    $bytes = Read-FileBytes $file.FullName
+    $sha = Get-Sha256Hex $bytes
+    if ($target.Remote.sha256 -eq $sha) { Write-Log ('unchanged: {0} ({1} bytes)' -f $file.Name, $bytes.Length); continue }
+    if ($DryRun) { Write-Log ('dry-run: would send {0} ({1} bytes)' -f $file.Name, $bytes.Length); continue }
+
+    $mtimeMs = [long]([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeMilliseconds()
+    $postHeaders = @{
+      Authorization = ('Bearer ' + $token)
+      'x-agent-host' = $env:COMPUTERNAME
+      'x-file-name' = [Uri]::EscapeDataString($file.Name)
+      'x-source-mtime' = [string]$mtimeMs
+      'x-sha256' = $sha
+    }
+    try {
+      $res = Invoke-WithRetry { Invoke-Api 'POST' $endpoint $postHeaders $bytes } 'upload'
+      Write-Log ('sent: {0} ({1} bytes) changed={2}' -f $file.Name, $bytes.Length, $res.changed)
+    } catch {
+      if ($target.Label -eq 'work-table') { throw }
+      $exit = 1
+    }
   }
-  if (-not $file) { Write-Log ('no work-table file found in {0}' -f $SourceDir); return 2 }
-
-  $bytes = Read-FileBytes $file.FullName
-  $sha = Get-Sha256Hex $bytes
-  if ($remote.sha256 -eq $sha) { Write-Log ('unchanged: {0} ({1} bytes)' -f $file.Name, $bytes.Length); return 0 }
-  if ($DryRun) { Write-Log ('dry-run: would send {0} ({1} bytes)' -f $file.Name, $bytes.Length); return 0 }
-
-  $mtimeMs = [long]([DateTimeOffset]$file.LastWriteTimeUtc).ToUnixTimeMilliseconds()
-  $postHeaders = @{
-    Authorization = ('Bearer ' + $token)
-    'x-agent-host' = $env:COMPUTERNAME
-    'x-file-name' = [Uri]::EscapeDataString($file.Name)
-    'x-source-mtime' = [string]$mtimeMs
-    'x-sha256' = $sha
-  }
-  $res = Invoke-WithRetry { Invoke-Api 'POST' $endpoint $postHeaders $bytes } 'upload'
-  Write-Log ('sent: {0} ({1} bytes) changed={2}' -f $file.Name, $bytes.Length, $res.changed)
-  return 0
+  return $exit
 }
 
 # only one run at a time (the scheduled task may overlap with a manual run)
