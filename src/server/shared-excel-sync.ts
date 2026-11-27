@@ -2125,7 +2125,7 @@ async function syncScheduleEntries(args: {
 
   // 現場一覧は1回だけ読み、各行の照合はメモリ上で行う(行ごとに全件を読むと往復が膨らむ)。
   let matchSite = await createSiteMatcher(kind);
-  // 既定は無効(SHARED_SYNC_AUTO_CREATE_SITES=1 のときだけ)。台帳に無い「確実な」現場名を名前だけで作成し、照合を作り直す。
+  // 既定で有効(SHARED_SYNC_AUTO_CREATE_SITES=0 で停止)。台帳に無い「確実な」現場名を名前だけで作成し、照合を作り直す。
   if (isSiteAutoCreateEnabled()) {
     const unmatchedNames: string[] = [];
     for (const row of scheduleRows) {

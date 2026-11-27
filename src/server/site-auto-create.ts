@@ -4,7 +4,7 @@ import { classifySiteName, expandSiteNameParts } from '@/shared/site-name-class'
 import { normalizeSiteLookupKey } from '@/shared/site-lookup';
 
 // 作業表☆に出てくる現場名のうち「現場として確実」なものだけ、現場台帳(Site)へ名前だけで自動作成する。
-// 既定は無効。SHARED_SYNC_AUTO_CREATE_SITES=1 のときだけ動く。迷う名前(要確認)・現場ではない語は作らない。
+// 既定は有効(ユーザー指示 2026-11-27)。SHARED_SYNC_AUTO_CREATE_SITES=0|false|off で止められる。迷う名前(要確認)・現場ではない語は作らない。
 // 作成記録は UserUiSetting(全体設定)の JSON に残し、一括取り消しは undoAutoCreatedSites を人が指示したときだけ呼ぶ(自動では呼ばない)。
 
 type Kind = 'NORMAL' | 'DAILY';
@@ -15,7 +15,7 @@ export type AutoCreateLogEntry = { siteId: string; name: string; kind: Kind; cre
 
 export function isSiteAutoCreateEnabled(env: Record<string, string | undefined> = process.env): boolean {
   const value = String(env.SHARED_SYNC_AUTO_CREATE_SITES ?? '').trim().toLowerCase();
-  return value === '1' || value === 'true' || value === 'on';
+  return !['0', 'false', 'off', 'no'].includes(value);
 }
 
 function logKey(kind: Kind) {

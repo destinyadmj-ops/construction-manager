@@ -102,7 +102,7 @@ function SiteNameSection({ names, autoCreated, similarGroups }: { names: SharedS
   return (
     <div className="space-y-2">
       <div className="font-semibold">
-        現場台帳に無い原本の名前(自動作成: {names.autoCreateEnabled ? '有効' : '無効(表示のみ・作成しません)'})
+        現場台帳に無い原本の名前(自動作成: {names.autoCreateEnabled ? '有効' : '無効(表示のみ・作成しません、SHARED_SYNC_AUTO_CREATE_SITES=0)'})
       </div>
       <NameList title="自動作成の候補(確実)" items={names.certain} />
       <NameList title="要確認(作成しない)" items={names.uncertain} />

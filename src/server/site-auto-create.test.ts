@@ -63,9 +63,10 @@ test('現場名の展開: 〜の経路・括弧内の店舗列・注記を現場
   assert.deepEqual(expandSiteNameParts('休み'), ['休み']);
 });
 
-test('自動作成は環境変数で明示的に有効にしたときだけ動く(既定は無効)', () => {
-  assert.equal(auto.isSiteAutoCreateEnabled({}), false);
+test('自動作成は既定で有効で、環境変数で明示的に止めたときだけ動かない', () => {
+  assert.equal(auto.isSiteAutoCreateEnabled({}), true);
   assert.equal(auto.isSiteAutoCreateEnabled({ SHARED_SYNC_AUTO_CREATE_SITES: '0' }), false);
+  assert.equal(auto.isSiteAutoCreateEnabled({ SHARED_SYNC_AUTO_CREATE_SITES: 'off' }), false);
   assert.equal(auto.isSiteAutoCreateEnabled({ SHARED_SYNC_AUTO_CREATE_SITES: '1' }), true);
 });
 
@@ -88,5 +89,5 @@ test('現場名の確認一覧: 既存の現場は除き、人数分の出現数
   assert.deepEqual(review.certain.map((i) => [i.name, i.count]), [['院友会館', 2]]);
   assert.deepEqual(review.uncertain.map((i) => i.name).sort(), ['乙', '甲']);
   assert.deepEqual(review.nonSite.map((i) => [i.name, i.count]), [['休み', 2]]);
-  assert.equal(review.autoCreateEnabled, false);
+  assert.equal(review.autoCreateEnabled, true);
 });

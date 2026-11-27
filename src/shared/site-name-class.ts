@@ -1,5 +1,5 @@
 // 週予定(作業表☆)の項目名を「現場として確実」「要確認」「現場ではない語」に分類する純粋関数。
-// 現場の自動作成(SHARED_SYNC_AUTO_CREATE_SITES=1 のときだけ)は「確実」だけを対象にし、迷うものは作らず要確認へ回す。
+// 現場の自動作成(既定有効、SHARED_SYNC_AUTO_CREATE_SITES=0 で停止)は「確実」だけを対象にし、迷うものは作らず要確認へ回す。
 
 export type SiteNameClass = 'certain' | 'uncertain' | 'non-site';
 
