@@ -252,6 +252,21 @@ function parseRichRunParts(
 
 const ENTRY_DELIMITER = /[、,，\/／\r\n]+|[ \t]{2,}|　{2,}/y;
 
+// 丸数字(⑬ など)は NFKC で通常の数字へ崩れ、「ペニンシュラ⑦～⑨①⑳」が「ペニンシュラ7~9120」と読めなくなる。
+// 表示名では丸数字をそのまま残す(他の文字は従来どおり正規化)。突き合わせ用のキーは別関数で正規化するので影響しない。
+const CIRCLED_NUMBER_RE = /[\u2460-\u2487\u24EA\u2776-\u277F\u3251-\u325F\u32B1-\u32BF]/g;
+
+export function normalizeSiteEntryText(raw: string): string {
+  const kept: string[] = [];
+  const masked = raw.replace(CIRCLED_NUMBER_RE, (ch) => {
+    kept.push(ch);
+    return String.fromCharCode(0xe000 + kept.length - 1);
+  });
+  const normalized = normalizeTextStrippingReadingParens(masked);
+  if (kept.length === 0) return normalized;
+  return normalized.replace(/[\ue000-\ue0ff]/g, (ch) => kept[ch.charCodeAt(0) - 0xe000] ?? '');
+}
+
 function tokenizeOutsideParens(text: string, state: { depth: number }): Array<{ text: string; delim: boolean; inParen: boolean }> {
   const out: Array<{ text: string; delim: boolean; inParen: boolean }> = [];
   let cur = '';
@@ -295,9 +310,15 @@ export function splitSiteEntriesFromCell(cell: unknown, fallbackText: string): A
   let buf = '';
   let bufColor: 'default' | 'red' = 'default';
   const flush = () => {
-    const normalized = normalizeTextStrippingReadingParens(buf);
+    const normalized = normalizeSiteEntryText(buf);
     buf = '';
     if (!normalized) {
+      return;
+    }
+    // 「NFプラザ1，2，3」のように数字だけの断片は、直前の名前の続き(番号の列挙)として結合する
+    const prev = collected[collected.length - 1];
+    if (prev && prev.color === bufColor && /\d$/.test(prev.siteName) && /^\d+$/.test(normalized)) {
+      prev.siteName = `${prev.siteName},${normalized}`;
       return;
     }
     collected.push({ siteName: normalized, color: bufColor });

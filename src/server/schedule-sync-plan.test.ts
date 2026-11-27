@@ -412,3 +412,28 @@ test('項目の削除と追加が同時でも、結果は原本と一致する(�
   const again = syncOnce(db, original);
   assert.equal(again.plan.creates.length + again.plan.updates.length + again.plan.deleteIds.length, 0);
 });
+test('旧ロジックで「(11」「29分)」に割れた同期済み予定は、原本の正しい名前で1件へ収束する(再実行で変化なし)', () => {
+  const cell = `u1|${DAYS[0]}`;
+  const split: Original = new Map([[cell, [{ summary: '新宿3コンコース(11', color: 'red' }, { summary: '29分)', color: 'red' }]]]);
+  let db = syncOnce([], split).db;
+  assert.equal(db.length, 2);
+  const fixed: Original = new Map([[cell, [{ summary: '新宿3コンコース(11/29分)', color: 'red' }]]]);
+  db = syncOnce(db, fixed).db;
+  assertConverged(db, fixed, '旧分割の修復');
+  assert.deepEqual(db.map((r) => r.summary), ['新宿3コンコース(11/29分)']);
+  const again = syncOnce(db, fixed);
+  assert.equal(again.plan.creates.length + again.plan.updates.length + again.plan.deleteIds.length, 0);
+});
+
+test('旧分割の片方(先頭)をアプリで削除済みでも、残った「29分)」は消え、正しい名前の予定が作られる', () => {
+  const cell = `u1|${DAYS[0]}`;
+  const split: Original = new Map([[cell, [{ summary: '新宿3コンコース(11', color: 'red' }, { summary: '29分)', color: 'red' }]]]);
+  let db = syncOnce([], split).db;
+  const victim = db.find((r) => r.summary === '新宿3コンコース(11')!;
+  const tomb = buildSyncTombstone({ userId: 'u1', dayYmd: DAYS[0], summary: victim.summary, accountingMeta: victim.accountingMeta }, '2030-01-01T00:00:00.000Z');
+  const suppression = buildSuppressionSet([tomb!]);
+  db = db.filter((r) => r.id !== victim.id);
+  const fixed: Original = new Map([[cell, [{ summary: '新宿3コンコース(11/29分)', color: 'red' }]]]);
+  db = syncOnce(db, fixed, suppression).db;
+  assert.deepEqual(db.map((r) => r.summary), ['新宿3コンコース(11/29分)']);
+});

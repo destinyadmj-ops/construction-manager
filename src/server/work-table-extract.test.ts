@@ -87,3 +87,46 @@ test('見出しの赤の日: 赤が無い週は赤の日なし(原本が正)、�
   const empty = mod.extractWorkTable(noDates, new Date(2026, 10, 19));
   assert.deepEqual([empty.headerDays, empty.redDays], [[], []]);
 });
+
+test('指示書㉒: 飛田11/30のセル「新宿３コンコース(11/29分）」(全角数字・括弧の種類混在)は1件のまま、赤で取り込む', () => {
+  const text = '新宿３コンコース(11/29分）';
+  const cell = { v: text, t: 's', mhFont: { rgb: 'FFFF0000', palette: { theme: [], indexed: [] } } };
+  const split = mod.splitSiteEntriesFromCell(cell, text);
+  assert.deepEqual(split.map((x) => [x.siteName, x.color]), [['新宿3コンコース(11/29分)', 'red']]);
+  // 再実行しても同じ(冪等)
+  assert.deepEqual(mod.splitSiteEntriesFromCell(cell, text), split);
+});
+
+test('指示書㉒: 括弧内の / ・ 、 と括弧内の日付は分割しない。括弧の外では従来どおり分割する', () => {
+  const split = (text: string) => mod.splitSiteEntriesFromCell({ v: text, t: 's' }, text).map((x) => x.siteName);
+  assert.deepEqual(split('かつや(伊勢原・綾瀬・相模大野)'), ['かつや(伊勢原・綾瀬・相模大野)']);
+  assert.deepEqual(split('さわやか(函南、長泉、沼学)、乙ビル/丙ビル'), ['さわやか(函南、長泉、沼学)', '乙ビル', '丙ビル']);
+  assert.deepEqual(split('北新宿君嶋ビル(6月15日の雨天延期分)'), ['北新宿君嶋ビル(6月15日の雨天延期分)']);
+  assert.deepEqual(split('八重洲ヒロセビル(6/9中止分)～広尾建物(屋上)'), ['八重洲ヒロセビル(6/9中止分)~広尾建物(屋上)']);
+  // 全角の ／ ・ 括弧の中でも同様
+  assert.deepEqual(split('甲（東／西・北）'), ['甲(東/西・北)']);
+});
+
+test('指示書㉒: 丸数字は表示名でそのまま残す(数字へ崩さない)', () => {
+  const split = (text: string) => mod.splitSiteEntriesFromCell({ v: text, t: 's' }, text).map((x) => x.siteName);
+  assert.deepEqual(split('ペニンシュラ⑦～⑨①⑳'), ['ペニンシュラ⑦~⑨①⑳']);
+  assert.deepEqual(split('ペニンシュラ⑩～⑫①⑳　岩盤会'), ['ペニンシュラ⑩~⑫①⑳ 岩盤会']);
+  assert.deepEqual(split('ホテル観月荘、ペニンシュラ⑲⑯～⑲下部'), ['ホテル観月荘', 'ペニンシュラ⑲⑯~⑲下部']);
+  assert.deepEqual(split('甲ビル'), ['甲ビル']);
+});
+
+test('指示書㉒: 数字だけの断片(「NFプラザ1，2，3」)は直前の名前へ結合する。別の名前や別色は結合しない', () => {
+  const split = (text: string) => mod.splitSiteEntriesFromCell({ v: text, t: 's' }, text).map((x) => x.siteName);
+  assert.deepEqual(split('ＮＦプラザ1，2，3'), ['NFプラザ1,2,3']);
+  assert.deepEqual(split('ＮＦプラザ1，2，3、ペニンシュラ夜勤'), ['NFプラザ1,2,3', 'ペニンシュラ夜勤']);
+  assert.deepEqual(split('甲ビル、2'), ['甲ビル', '2']);
+});
+
+test('指示書㉒: 色の違う続きは別の項目に分け、同じ名前・同じ色は1件へまとめる', () => {
+  const rich = '<r><rPr><color rgb="FF000000"/></rPr><t>神谷町トラストタワー~</t></r><r><rPr><color rgb="FFFF0000"/></rPr><t>SI下北沢西口店</t></r>';
+  const cell = { v: '神谷町トラストタワー~SI下北沢西口店', t: 's', r: rich, mhFont: { rgb: 'FF000000', palette: { theme: [], indexed: [] } } };
+  const split = mod.splitSiteEntriesFromCell(cell, cell.v).map((x) => [x.siteName, x.color]);
+  assert.deepEqual(split, [['神谷町トラストタワー~', 'default'], ['SI下北沢西口店', 'red']]);
+  const dup = mod.splitSiteEntriesFromCell({ v: '甲、甲', t: 's' }, '甲、甲');
+  assert.equal(dup.length, 1);
+});
