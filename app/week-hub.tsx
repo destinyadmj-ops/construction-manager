@@ -3868,6 +3868,27 @@ function WeekHubInner() {
     if (!editActive && reorderMode) setReorderMode(false);
   }, [editActive, reorderMode]);
 
+  // 編集モードの間は「週予定の編集中」として登録し、作業表☆からの同期を一時停止させる(セルの編集は都度保存されるため下書きは不要)。
+  useEffect(() => {
+    if (!editActive) return;
+    const sessionId = crypto.randomUUID();
+    const send = (action: 'start' | 'heartbeat' | 'end', keepalive = false) =>
+      fetch('/api/edit-session', {
+        method: 'POST',
+        keepalive,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, scope: 'schedule', sessionId }),
+      }).catch(() => null);
+    void send('start');
+    const timer = window.setInterval(() => void send('heartbeat'), 30_000);
+    const onPageHide = () => void send('end', true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', onPageHide);
+      void send('end', true);
+    };
+  }, [editActive]);
   useEffect(() => {
     if (!hasScheduleEditPermission) {
       if (isColorEditMode) {
