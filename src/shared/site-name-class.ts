@@ -53,6 +53,44 @@ function stripParenBlocks(name: string): string {
   return out;
 }
 
+const PAREN_BLOCK = /[(（]([^()（）]*)[)）]/g;
+const ANNOTATION_PAREN = /^\s*\d{1,2}\s*[\/月]\s*\d{1,2}|\d\s*(?:時|分|:)|休み|特あり|予定|午前|午後|変更|確認|済|^\s*仮\s*$/;
+const TIME_PREFIX = /^\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)\s*/;
+const LIST_DELIMITER = /[、,，・\/／]/;
+
+// セル内の1項目を「現場台帳に載せる現場名」へ展開する(表示名は変えない)。
+// 丸数字以降・日付/時刻/休み等の括弧注記・数字範囲を除き、〜の経路と括弧内の店舗列を現場ごとに分ける。展開が無ければ元の名前だけを返す。
+export function expandSiteNameParts(rawName: string): string[] {
+  const original = rawName.trim();
+  if (!original) return [];
+  let name = original;
+  const circledAt = name.search(CIRCLED_NUMBER);
+  if (circledAt > 0) name = name.slice(0, circledAt).trim();
+  name = name
+    .replace(PAREN_BLOCK, (block, inner: string) => (ANNOTATION_PAREN.test(inner) ? '' : block))
+    .replace(/\d+\s*[~〜～]\s*\d+/g, '')
+    .trim();
+
+  const parts: string[] = [];
+  const pieces = name.split(/[~〜～]/).map((piece) => piece.trim());
+  for (let index = 0; index < pieces.length; index += 1) {
+    const piece = pieces[index]!;
+    if (!piece) continue;
+    if (TIME_PREFIX.test(piece)) {
+      // 時刻だけの断片は、続く予定(会議・現調など)も現場ではないとみなして捨てる
+      if (!piece.replace(TIME_PREFIX, '').trim()) index += 1;
+      continue;
+    }
+    const listed = piece.match(/^(.+?)[(（]([^()（）]+)[)）]$/);
+    const stores = listed ? listed[2]!.split(LIST_DELIMITER).map((store) => store.trim()).filter(Boolean) : [];
+    if (listed && stores.length >= 2) parts.push(...stores.map((store) => `${listed[1]!.trim()}${store}`));
+    else parts.push(piece);
+  }
+  const unique = Array.from(new Set(parts));
+  if (unique.length === 1 && unique[0] === original) return unique;
+  return unique.filter((part) => classifySiteName(part).kind !== 'non-site');
+}
+
 export function classifySiteName(rawName: string): SiteNameClassification {
   const name = rawName.normalize('NFKC').trim();
   if (!name) return { kind: 'non-site', reason: '空' };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
-import { classifySiteName } from '../shared/site-name-class';
+import { classifySiteName, expandSiteNameParts } from '../shared/site-name-class';
 import type * as Auto from './site-auto-create';
 import type * as Diff from './shared-sync-diff';
 
@@ -42,14 +42,41 @@ test('自動作成の計画: 既存の現場・表記ゆれの重複・要確認
     hasMatch: (name) => auto.siteAutoCreateKey(name) === auto.siteAutoCreateKey('済みビル'),
   });
   assert.deepEqual(plan.toCreate, ['院友会館', 'ＫＤＸ麹町ビル']);
-  assert.deepEqual(plan.review.map((r) => r.name), ['院友会館~事務所']);
+  assert.deepEqual(plan.review, []);
   assert.equal(plan.skippedNonSite, 1);
+});
+
+test('現場名の展開: 〜の経路・括弧内の店舗列・注記を現場ごとに分け、表示名は変えない', () => {
+  assert.deepEqual(expandSiteNameParts('院友会館~第五太陽ビル'), ['院友会館', '第五太陽ビル']);
+  assert.deepEqual(expandSiteNameParts('院友会館~事務所'), ['院友会館']);
+  assert.deepEqual(expandSiteNameParts('院友会館~パソコン教室(13時50分~)'), ['院友会館', 'パソコン教室']);
+  assert.deepEqual(expandSiteNameParts('巣鴨信金(大古さん休み)~11時第五太陽'), ['巣鴨信金']);
+  assert.deepEqual(expandSiteNameParts('14:00~WEB会議'), []);
+  assert.deepEqual(expandSiteNameParts('さわやか(函南、長泉、沼学)'), ['さわやか函南', 'さわやか長泉', 'さわやか沼学']);
+  assert.deepEqual(expandSiteNameParts('さわやか(函南店・長泉店・沼学)'), ['さわやか函南店', 'さわやか長泉店', 'さわやか沼学']);
+  assert.deepEqual(expandSiteNameParts('ペニンシュラ⑬~⑮'), ['ペニンシュラ']);
+  assert.deepEqual(expandSiteNameParts('ペニンシュラ1~3'), ['ペニンシュラ']);
+  assert.deepEqual(expandSiteNameParts('新宿3コンコース(11/29分)'), ['新宿3コンコース']);
+  assert.deepEqual(expandSiteNameParts('グランディ田園調布(特あり)'), ['グランディ田園調布']);
+  assert.deepEqual(expandSiteNameParts('魁力屋(一之江店)'), ['魁力屋(一之江店)']);
+  assert.deepEqual(expandSiteNameParts('さわやか('), ['さわやか(']);
+  assert.deepEqual(expandSiteNameParts('休み'), ['休み']);
 });
 
 test('自動作成は環境変数で明示的に有効にしたときだけ動く(既定は無効)', () => {
   assert.equal(auto.isSiteAutoCreateEnabled({}), false);
   assert.equal(auto.isSiteAutoCreateEnabled({ SHARED_SYNC_AUTO_CREATE_SITES: '0' }), false);
   assert.equal(auto.isSiteAutoCreateEnabled({ SHARED_SYNC_AUTO_CREATE_SITES: '1' }), true);
+});
+
+test('類似名の統合候補: 先頭一致・表記ゆれを台帳/原本をまたいでまとめ、無関係な名前は出さない', () => {
+  const groups = diff.buildSimilarSiteGroups({
+    ledgerNames: ['さわやか', 'さわやか(函南店)', '院友会館', '魁力屋'],
+    originalNames: ['さわやか函南店', 'さわやか長泉', '院友会館', 'ＫＤＸ麹町ビル'],
+  });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0]!.anchor, 'さわやか');
+  assert.deepEqual(groups[0]!.members.map((m) => m.name).sort(), ['さわやか', 'さわやか(函南店)', 'さわやか函南店', 'さわやか長泉'].sort());
 });
 
 test('現場名の確認一覧: 既存の現場は除き、人数分の出現数つきで3分類する', () => {
@@ -59,7 +86,7 @@ test('現場名の確認一覧: 既存の現場は除き、人数分の出現数
   ];
   const review = diff.buildSiteNameReview({ rows, existingSiteNames: ['済み'] });
   assert.deepEqual(review.certain.map((i) => [i.name, i.count]), [['院友会館', 2]]);
-  assert.deepEqual(review.uncertain.map((i) => i.name), ['甲~乙']);
+  assert.deepEqual(review.uncertain.map((i) => i.name).sort(), ['乙', '甲']);
   assert.deepEqual(review.nonSite.map((i) => [i.name, i.count]), [['休み', 2]]);
   assert.equal(review.autoCreateEnabled, false);
 });

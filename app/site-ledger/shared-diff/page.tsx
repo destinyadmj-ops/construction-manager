@@ -76,7 +76,29 @@ function NameList({ title, items }: { title: string; items: SharedSyncDiffReport
   );
 }
 
-function SiteNameSection({ names, autoCreated }: { names: SharedSyncDiffReport['siteNames']; autoCreated: SharedSyncDiffReport['autoCreated'] }) {
+function SimilarGroups({ groups }: { groups: SharedSyncDiffReport['similarGroups'] }) {
+  if (groups.length === 0) return null;
+  const label = { ledger: '台帳', original: '原本のみ', both: '台帳+原本' } as const;
+  return (
+    <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
+      <summary className="cursor-pointer font-semibold">類似名の統合候補({groups.length}組・表示のみで統合はしません)</summary>
+      <div className="mt-1 max-h-96 space-y-2 overflow-y-auto">
+        {groups.map((g) => (
+          <div key={g.anchor}>
+            <div className="font-medium">{g.anchor}</div>
+            <ul className="pl-4">
+              {g.members.map((m) => (
+                <li key={m.name}>{m.name} <span className="text-zinc-500">{label[m.source]}</span></li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function SiteNameSection({ names, autoCreated, similarGroups }: { names: SharedSyncDiffReport['siteNames']; autoCreated: SharedSyncDiffReport['autoCreated']; similarGroups: SharedSyncDiffReport['similarGroups'] }) {
   return (
     <div className="space-y-2">
       <div className="font-semibold">
@@ -85,6 +107,7 @@ function SiteNameSection({ names, autoCreated }: { names: SharedSyncDiffReport['
       <NameList title="自動作成の候補(確実)" items={names.certain} />
       <NameList title="要確認(作成しない)" items={names.uncertain} />
       <NameList title="現場ではない語(作成しない)" items={names.nonSite} />
+      <SimilarGroups groups={similarGroups} />
       {autoCreated.length > 0 ? (
         <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
           <summary className="cursor-pointer font-semibold">自動作成の記録(直近 {autoCreated.length} 件)</summary>
@@ -176,7 +199,7 @@ export default function SharedDiffPage() {
               </ul>
             </div>
           ) : null}
-          <SiteNameSection names={report.siteNames} autoCreated={report.autoCreated} />
+          <SiteNameSection names={report.siteNames} autoCreated={report.autoCreated} similarGroups={report.similarGroups} />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[800px] text-left">
               <thead>

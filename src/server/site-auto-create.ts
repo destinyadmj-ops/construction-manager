@@ -1,6 +1,6 @@
 import { prisma } from '@/server/db/prisma';
 import { Prisma } from '@/generated/prisma';
-import { classifySiteName } from '@/shared/site-name-class';
+import { classifySiteName, expandSiteNameParts } from '@/shared/site-name-class';
 import { normalizeSiteLookupKey } from '@/shared/site-lookup';
 
 // 作業表☆に出てくる現場名のうち「現場として確実」なものだけ、現場台帳(Site)へ名前だけで自動作成する。
@@ -35,15 +35,19 @@ export function planAutoCreateSites(input: { names: Iterable<string>; hasMatch: 
   const review: AutoCreatePlan['review'] = [];
   const seen = new Set<string>();
   let skippedNonSite = 0;
-  for (const name of input.names) {
-    const key = siteAutoCreateKey(name);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    if (input.hasMatch(name)) continue;
-    const cls = classifySiteName(name);
-    if (cls.kind === 'non-site') skippedNonSite += 1;
-    else if (cls.kind === 'uncertain') review.push({ name, reason: cls.reason });
-    else toCreate.push(name);
+  for (const rawName of input.names) {
+    const candidates = expandSiteNameParts(rawName);
+    if (candidates.length === 0) skippedNonSite += 1;
+    for (const name of candidates) {
+      const key = siteAutoCreateKey(name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (input.hasMatch(name)) continue;
+      const cls = classifySiteName(name);
+      if (cls.kind === 'non-site') skippedNonSite += 1;
+      else if (cls.kind === 'uncertain') review.push({ name, reason: cls.reason });
+      else toCreate.push(name);
+    }
   }
   return { toCreate, review, skippedNonSite };
 }

@@ -33,6 +33,7 @@ import {
 } from '@/shared/schedule-cell-entry';
 import { scheduleLabelTextClass } from '@/shared/schedule-cell-display';
 import { findSiteFamily, siteFamilyDisplayName, stripSiteFamilyLabel } from '@/shared/site-family';
+import { expandSiteNameParts } from '@/shared/site-name-class';
 import {
   DEFAULT_WEEK_GRID_PREFS,
   WEEK_GRID_PREFS_VERSION,
@@ -7542,13 +7543,28 @@ function Row({
           noteItems.length === 0 &&
           !groupNote &&
           tooltipValue.length > CELL_LONG_NAME_ALWAYS_ARROW_CHARS;
-        const siteMenuItems: CellHoverMenuItem[] = siteItems.map((item, itemIndex) => ({
-          key: `hover-site:${day}:${groupIndex}:${itemIndex}`,
-          kind: 'site' as const,
-          label: item.fullDisplayName,
-          siteName: item.storedName,
-          className: labelTextClass(item.entry.color ?? 'default', 'primary'),
-        }));
+        // 括弧内の店舗列・〜の経路は、全文の下に現場ごとの項目も並べて個別に詳細へ移動できるようにする。
+        const siteMenuItems: CellHoverMenuItem[] = siteItems.flatMap((item, itemIndex) => {
+          const parts = expandSiteNameParts(item.storedName);
+          return [
+            {
+              key: `hover-site:${day}:${groupIndex}:${itemIndex}`,
+              kind: 'site' as const,
+              label: item.fullDisplayName,
+              siteName: item.storedName,
+              className: labelTextClass(item.entry.color ?? 'default', 'primary'),
+            },
+            ...(parts.length >= 2
+              ? parts.map((part, partIndex) => ({
+                  key: `hover-site:${day}:${groupIndex}:${itemIndex}:${partIndex}`,
+                  kind: 'site' as const,
+                  label: `└ ${part}`,
+                  siteName: part,
+                  className: labelTextClass(item.entry.color ?? 'default', 'primary'),
+                }))
+              : []),
+          ];
+        });
         const extraHoverMenuItems: CellHoverMenuItem[] =
           siteItems.length > 1 || noteItems.length > 0 || Boolean(groupNote) || shouldShowSingleSiteFullTextMenu
             ? [

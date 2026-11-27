@@ -2,7 +2,7 @@ import { prisma } from '@/server/db/prisma';
 import { listVisibleScheduleUsers } from '@/server/schedule-user-order';
 import { loadSharedWorkTableForReport, normalizeKey, normalizeUserKey, toYmdLocal } from '@/server/shared-excel-sync';
 import { hasSyncOriginMeta, isAppEditedSyncMeta } from '@/shared/shared-sync-protection';
-import { classifySiteName, type SiteNameClass } from '@/shared/site-name-class';
+import { classifySiteName, expandSiteNameParts, type SiteNameClass } from '@/shared/site-name-class';
 import { readAutoCreateLog, isSiteAutoCreateEnabled, siteAutoCreateKey, type AutoCreateLogEntry } from '@/server/site-auto-create';
 
 // 原本(作業表☆)とアプリの週予定の差分レポート(読み取り専用)。DB は一切変更しない。
@@ -50,7 +50,12 @@ export type SharedSyncDiffReport = {
   /** 現場台帳に無い原本の名前(自動作成の候補・要確認・現場ではない語)。作成はしない表示のみ */
   siteNames: { autoCreateEnabled: boolean; certain: SiteNameReviewItem[]; uncertain: SiteNameReviewItem[]; nonSite: SiteNameReviewItem[] };
   autoCreated: AutoCreateLogEntry[];
+  /** 台帳と原本の類似名(先頭一致・表記ゆれ)の統合候補。表示のみで統合しない */
+  similarGroups: SimilarSiteGroup[];
 };
+
+export type SimilarSiteMember = { name: string; source: 'ledger' | 'original' | 'both' };
+export type SimilarSiteGroup = { anchor: string; members: SimilarSiteMember[] };
 
 export type DiffInputRow = { dayYmd: string; entries: Array<{ siteName: string; color: DiffColor }>; assignees: Array<{ name: string }> };
 export type DiffInputUser = { id: string; name: string | null; showInSchedule: boolean };
@@ -213,11 +218,13 @@ export function buildSiteNameReview(input: { rows: DiffInputRow[]; existingSiteN
   const counts = new Map<string, { name: string; count: number }>();
   for (const row of input.rows) {
     for (const entry of row.entries) {
-      const key = siteAutoCreateKey(entry.siteName);
-      if (!key || existing.has(key)) continue;
-      const hit = counts.get(key) ?? { name: entry.siteName, count: 0 };
-      hit.count += row.assignees.length;
-      counts.set(key, hit);
+      for (const partName of expandSiteNameParts(entry.siteName)) {
+        const key = siteAutoCreateKey(partName);
+        if (!key || existing.has(key)) continue;
+        const hit = counts.get(key) ?? { name: partName, count: 0 };
+        hit.count += row.assignees.length;
+        counts.set(key, hit);
+      }
     }
   }
   const result: SharedSyncDiffReport['siteNames'] = { autoCreateEnabled: isSiteAutoCreateEnabled(), certain: [], uncertain: [], nonSite: [] };
@@ -228,6 +235,40 @@ export function buildSiteNameReview(input: { rows: DiffInputRow[]; existingSiteN
   }
   for (const list of [result.certain, result.uncertain, result.nonSite]) list.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ja'));
   return result;
+}
+
+// 台帳と原本の名前のうち、表記ゆれ・先頭一致(『さわやか』と『さわやか函南店』など)の同一現場らしい組を一覧にする(純粋関数・統合はしない)。
+function similarSiteKey(name: string): string {
+  return siteAutoCreateKey(name)
+    .replace(/[(（][^)）]*[)）]/g, '')
+    .replace(/(支店|営業所|店)$/, '');
+}
+
+export function buildSimilarSiteGroups(input: { ledgerNames: Iterable<string>; originalNames: Iterable<string> }): SimilarSiteGroup[] {
+  const byKey = new Map<string, { name: string; ledger: boolean; original: boolean; sim: string }>();
+  const add = (name: string, source: 'ledger' | 'original') => {
+    const key = siteAutoCreateKey(name);
+    if (!key) return;
+    const hit = byKey.get(key) ?? { name, ledger: false, original: false, sim: similarSiteKey(name) };
+    hit[source] = true;
+    byKey.set(key, hit);
+  };
+  for (const name of input.ledgerNames) add(name, 'ledger');
+  for (const name of input.originalNames) add(name, 'original');
+  const items = Array.from(byKey.values()).filter((item) => [...item.sim].length >= 3).sort((a, b) => a.sim.length - b.sim.length || a.name.localeCompare(b.name, 'ja'));
+  const assigned = new Set<(typeof items)[number]>();
+  const groups: SimilarSiteGroup[] = [];
+  for (const anchor of items) {
+    if (assigned.has(anchor)) continue;
+    const members = items.filter((item) => !assigned.has(item) && item.sim.startsWith(anchor.sim));
+    if (members.length < 2) continue;
+    for (const member of members) assigned.add(member);
+    groups.push({
+      anchor: anchor.name,
+      members: members.map((m) => ({ name: m.name, source: m.ledger && m.original ? ('both' as const) : m.ledger ? ('ledger' as const) : ('original' as const) })),
+    });
+  }
+  return groups.sort((a, b) => b.members.length - a.members.length || a.anchor.localeCompare(b.anchor, 'ja')).slice(0, 300);
 }
 
 function addDays(ymd: string, days: number): string {
@@ -251,6 +292,7 @@ export async function createSharedSyncDiffReport(input: {
       cells: [],
       siteNames: { autoCreateEnabled: isSiteAutoCreateEnabled(), certain: [], uncertain: [], nonSite: [] },
       autoCreated: [],
+      similarGroups: [],
     };
   }
   const covered = loaded.extraction.coveredRange;
@@ -284,5 +326,7 @@ export async function createSharedSyncDiffReport(input: {
     readAutoCreateLog(input.kind),
   ]);
   const siteNames = buildSiteNameReview({ rows: loaded.extraction.rows, existingSiteNames: existingSites.map((site) => site.name) });
-  return { source: { fileName: loaded.fileName, mtimeMs: loaded.mtimeMs, kind: loaded.source }, range, ...diff, siteNames, autoCreated: autoCreated.slice(-100) };
+  const originalNames = loaded.extraction.rows.flatMap((row) => row.entries.flatMap((entry) => expandSiteNameParts(entry.siteName)));
+  const similarGroups = buildSimilarSiteGroups({ ledgerNames: existingSites.map((site) => site.name), originalNames });
+  return { source: { fileName: loaded.fileName, mtimeMs: loaded.mtimeMs, kind: loaded.source }, range, ...diff, siteNames, autoCreated: autoCreated.slice(-100), similarGroups };
 }
