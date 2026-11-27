@@ -2,13 +2,14 @@ import { z } from 'zod';
 import { gunzipLimited } from '@/server/gzip-body';
 import { getCurrentMeta, readVersion, saveVersion, WorkSlipBookConflictError } from '@/server/work-slip-book';
 import { guardWorkSlipBook } from '@/server/work-slip-book-auth';
+import { deleteDraft } from '@/server/work-slip-book-draft';
 import { reflectBookToLedgerInBackground } from '@/server/work-slip-book-reflect';
 import { normalizeSnapshotFormats } from '@/shared/work-slip-book-convert';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const PutSchema = z.object({ baseVersion: z.number().int().min(0), snapshot: z.unknown() });
+const PutSchema = z.object({ baseVersion: z.number().int().min(0), snapshot: z.unknown(), autosave: z.boolean().optional() });
 
 export async function GET(request: Request) {
   const guard = await guardWorkSlipBook(request);
@@ -38,8 +39,10 @@ export async function PUT(request: Request) {
       snapshot: parsed.data.snapshot,
       baseVersion: parsed.data.baseVersion,
       user: guard.user,
-      source: 'edit',
+      source: parsed.data.autosave ? 'autosave' : 'edit',
+      replacePreviousAutosave: parsed.data.autosave === true,
     });
+    if (guard.user.id) await deleteDraft(guard.user.id);
     reflectBookToLedgerInBackground();
     return Response.json({ ok: true, meta });
   } catch (error) {

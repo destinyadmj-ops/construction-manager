@@ -12,7 +12,7 @@ export type WorkSlipBookMeta = {
   updatedAt: string;
   updatedByUserId: string | null;
   updatedByName: string | null;
-  source: 'import' | 'upload' | 'edit' | 'restore';
+  source: 'import' | 'upload' | 'edit' | 'restore' | 'autosave';
   sourceFileName: string | null;
 };
 
@@ -93,6 +93,8 @@ export function saveVersion(input: {
   user: { id: string | null; name: string | null };
   source: WorkSlipBookMeta['source'];
   sourceFileName?: string | null;
+  // 直前の版も自動保存なら、それを消して置き換える(履歴の上限を自動保存で使い切らない)
+  replacePreviousAutosave?: boolean;
 }): Promise<WorkSlipBookMeta> {
   const run = async (): Promise<WorkSlipBookMeta> => {
     if (!isSnapshot(input.snapshot)) throw new Error('Invalid workbook snapshot');
@@ -115,6 +117,7 @@ export function saveVersion(input: {
     await writeAtomic(versionFile(meta.version), json);
     await writeAtomic(metaFile(), JSON.stringify(meta));
 
+    if (input.replacePreviousAutosave && current?.source === 'autosave') await rm(versionFile(current.version), { force: true });
     for (const old of (await listVersions()).slice(MAX_KEPT_VERSIONS)) await rm(versionFile(old), { force: true });
     return meta;
   };
