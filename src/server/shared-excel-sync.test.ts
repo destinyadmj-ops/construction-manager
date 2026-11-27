@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { before, test } from 'node:test';
 import * as XLSX from 'xlsx';
 import { resolveWorkSlipLedgerSheets } from '../shared/work-slip-tabs';
-import type { extractWorkSlipLedgerRows as ExtractFn } from './shared-excel-sync';
+import type { extractWorkSlipLedgerRows as ExtractFn, readWorkbook as ReadFn } from './shared-excel-sync';
 
 let extractWorkSlipLedgerRows: typeof ExtractFn;
+let readWorkbook: typeof ReadFn;
 
 // prisma クライアントの import に DATABASE_URL が要る(接続はしない)
 before(async () => {
   process.env.DATABASE_URL ??= 'postgresql://test:test@127.0.0.1:5432/test';
-  ({ extractWorkSlipLedgerRows } = await import('./shared-excel-sync'));
+  ({ extractWorkSlipLedgerRows, readWorkbook } = await import('./shared-excel-sync'));
 });
 
 type Row = [company: string, site: string, amount: number | ''];
@@ -23,6 +27,20 @@ function bookOf(tabs: Record<string, Row[]>): XLSX.WorkBook {
   for (const [name, rows] of Object.entries(tabs)) XLSX.utils.book_append_sheet(wb, sheetOf(rows), name);
   return wb;
 }
+
+test('readWorkbook はファイルパスから fs 注入なしで読める(Cannot access file 再発防止)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'masterhub-readwb-'));
+  try {
+    const path = join(dir, 'a.xlsx');
+    const wb = bookOf({ 作業伝票オリジナル: [['会社A', '現場A', 100]] });
+    writeFileSync(path, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    const read = readWorkbook(path);
+    assert.deepEqual(read.SheetNames, ['作業伝票オリジナル']);
+    assert.throws(() => readWorkbook(join(dir, 'missing.xlsx')), /ENOENT|no such file/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('2タブ(当該月 + オリジナル)のみ取り込み、他タブは同じ見出しでも無視する', () => {
   const wb = bookOf({

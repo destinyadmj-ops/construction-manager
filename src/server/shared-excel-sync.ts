@@ -26,6 +26,7 @@ import { getCurrentMeta, readVersion as readBookVersion } from '@/server/work-sl
 import { writeFile } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import { extname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import * as XLSX from 'xlsx';
 
 type SiteKind = 'NORMAL' | 'DAILY';
@@ -532,9 +533,15 @@ async function discoverSharedFilesOrEmpty(targetTerm?: number | null): Promise<{
   return result;
 }
 
+// XLSX.readFile は xlsx の ESM ビルド(Next のバンドル等)だと fs が注入されず「Cannot access file」で失敗する。
+// 実行環境に依らず読めるよう、自前で Buffer を読んでから XLSX.read に渡す。
+function readXlsxFile(filePath: string, options: XLSX.ParsingOptions): XLSX.WorkBook {
+  return XLSX.read(readFileSync(filePath), { ...options, type: 'buffer' });
+}
+
 export function readWorkbook(filePath: string, options?: { fontColors?: boolean }): XLSX.WorkBook {
   try {
-    const workbook = XLSX.readFile(filePath, {
+    const workbook = readXlsxFile(filePath, {
       cellDates: true,
       cellStyles: true,
       cellHTML: true,
@@ -1425,7 +1432,7 @@ export async function getSharedSyncPreview(input: { kind: SiteKind; targetTerm?:
   if (files.workSlip) {
     try {
       // シート名だけを読む(本文は読まない)
-      const names = XLSX.readFile(files.workSlip.filePath, { bookSheets: true }).SheetNames ?? [];
+      const names = readXlsxFile(files.workSlip.filePath, { bookSheets: true }).SheetNames ?? [];
       ledgerSheets = resolveWorkSlipLedgerSheets(names, todayYmdTokyo());
       warnings.push(...ledgerSheets.warnings);
     } catch (error) {

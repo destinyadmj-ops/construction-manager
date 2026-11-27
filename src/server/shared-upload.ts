@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,7 +92,7 @@ export async function getUploadedWorkTableFile(): Promise<UploadedWorkTable | nu
   const data = await withRedis(async (redis) => redis.getBuffer(DATA_KEY));
   if (!data || sha256Hex(data) !== meta.sha256) return null;
   await mkdir(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmpPath, data);
   await rename(tmpPath, filePath);
   try {
