@@ -14,6 +14,7 @@ import { normalizeTextStrippingReadingParens } from '@/shared/site-lookup';
 import { describeSharedFolderAccessFailure } from '@/shared/shared-sync-health';
 import { buildSuppressionSet, isAppEditedSyncMeta, isSuppressedByTombstone } from '@/shared/shared-sync-protection';
 import { readSyncTombstones } from '@/server/shared-sync-tombstones';
+import { ensureAutoCreatedSites, isSiteAutoCreateEnabled } from '@/server/site-auto-create';
 import { saveSyncRedDays } from '@/server/shared-sync-red-days';
 import { isRedHeaderDay } from '@/shared/shared-sync-red-days';
 import { getUploadedWorkTableFile } from '@/server/shared-upload';
@@ -2123,7 +2124,21 @@ async function syncScheduleEntries(args: {
   await saveScheduleUserOrderForAllUsers(kind, globalUserOrderIds);
 
   // 現場一覧は1回だけ読み、各行の照合はメモリ上で行う(行ごとに全件を読むと往復が膨らむ)。
-  const matchSite = await createSiteMatcher(kind);
+  let matchSite = await createSiteMatcher(kind);
+  // 既定は無効(SHARED_SYNC_AUTO_CREATE_SITES=1 のときだけ)。台帳に無い「確実な」現場名を名前だけで作成し、照合を作り直す。
+  if (isSiteAutoCreateEnabled()) {
+    const unmatchedNames: string[] = [];
+    for (const row of scheduleRows) {
+      for (const entry of row.entries) {
+        if (!matchSite({ companyName: row.companyName, name: entry.siteName }).site) unmatchedNames.push(entry.siteName);
+      }
+    }
+    const auto = await ensureAutoCreatedSites({ kind, names: unmatchedNames });
+    if (auto.created > 0) {
+      console.info(`[shared-sync] auto-created sites: kind=${kind} created=${auto.created} review=${auto.review.length}`);
+      matchSite = await createSiteMatcher(kind);
+    }
+  }
 
   const preparedRows: Array<{
     userId: string;

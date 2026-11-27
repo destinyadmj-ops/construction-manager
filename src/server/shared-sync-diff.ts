@@ -2,6 +2,8 @@ import { prisma } from '@/server/db/prisma';
 import { listVisibleScheduleUsers } from '@/server/schedule-user-order';
 import { loadSharedWorkTableForReport, normalizeKey, normalizeUserKey, toYmdLocal } from '@/server/shared-excel-sync';
 import { hasSyncOriginMeta, isAppEditedSyncMeta } from '@/shared/shared-sync-protection';
+import { classifySiteName, type SiteNameClass } from '@/shared/site-name-class';
+import { readAutoCreateLog, isSiteAutoCreateEnabled, siteAutoCreateKey, type AutoCreateLogEntry } from '@/server/site-auto-create';
 
 // 原本(作業表☆)とアプリの週予定の差分レポート(読み取り専用)。DB は一切変更しない。
 
@@ -37,12 +39,17 @@ export type DiffUserIssueReason = 'no-user' | 'hidden' | 'beyond-limit';
 
 export type DiffUserIssue = { name: string; reason: DiffUserIssueReason; originalEntryCount: number };
 
+export type SiteNameReviewItem = { name: string; count: number; kind: SiteNameClass; reason: string };
+
 export type SharedSyncDiffReport = {
   source: { fileName: string; mtimeMs: number; kind: 'upload' | 'folder' } | null;
   range: { from: string; to: string } | null;
   counts: { cells: number; missing: number; extra: number; differs: number; extraSync: number; extraSyncEdited: number; extraUnmarked: number };
   userIssues: DiffUserIssue[];
   cells: DiffCell[];
+  /** 現場台帳に無い原本の名前(自動作成の候補・要確認・現場ではない語)。作成はしない表示のみ */
+  siteNames: { autoCreateEnabled: boolean; certain: SiteNameReviewItem[]; uncertain: SiteNameReviewItem[]; nonSite: SiteNameReviewItem[] };
+  autoCreated: AutoCreateLogEntry[];
 };
 
 export type DiffInputRow = { dayYmd: string; entries: Array<{ siteName: string; color: DiffColor }>; assignees: Array<{ name: string }> };
@@ -200,6 +207,29 @@ export function buildSharedSyncDiff(input: {
   return { counts, userIssues, cells };
 }
 
+// 現場台帳に無い原本の名前を、「確実」「要確認」「現場ではない語」に分けて出現数つきで一覧にする(純粋関数)。
+export function buildSiteNameReview(input: { rows: DiffInputRow[]; existingSiteNames: Iterable<string> }): SharedSyncDiffReport['siteNames'] {
+  const existing = new Set(Array.from(input.existingSiteNames, (name) => siteAutoCreateKey(name)));
+  const counts = new Map<string, { name: string; count: number }>();
+  for (const row of input.rows) {
+    for (const entry of row.entries) {
+      const key = siteAutoCreateKey(entry.siteName);
+      if (!key || existing.has(key)) continue;
+      const hit = counts.get(key) ?? { name: entry.siteName, count: 0 };
+      hit.count += row.assignees.length;
+      counts.set(key, hit);
+    }
+  }
+  const result: SharedSyncDiffReport['siteNames'] = { autoCreateEnabled: isSiteAutoCreateEnabled(), certain: [], uncertain: [], nonSite: [] };
+  for (const { name, count } of counts.values()) {
+    const cls = classifySiteName(name);
+    const item: SiteNameReviewItem = { name, count, kind: cls.kind, reason: cls.reason };
+    (cls.kind === 'certain' ? result.certain : cls.kind === 'uncertain' ? result.uncertain : result.nonSite).push(item);
+  }
+  for (const list of [result.certain, result.uncertain, result.nonSite]) list.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ja'));
+  return result;
+}
+
 function addDays(ymd: string, days: number): string {
   const d = new Date(`${ymd}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + days);
@@ -213,7 +243,15 @@ export async function createSharedSyncDiffReport(input: {
 }): Promise<SharedSyncDiffReport> {
   const loaded = await loadSharedWorkTableForReport();
   if (!loaded) {
-    return { source: null, range: null, counts: { cells: 0, missing: 0, extra: 0, differs: 0, extraSync: 0, extraSyncEdited: 0, extraUnmarked: 0 }, userIssues: [], cells: [] };
+    return {
+      source: null,
+      range: null,
+      counts: { cells: 0, missing: 0, extra: 0, differs: 0, extraSync: 0, extraSyncEdited: 0, extraUnmarked: 0 },
+      userIssues: [],
+      cells: [],
+      siteNames: { autoCreateEnabled: isSiteAutoCreateEnabled(), certain: [], uncertain: [], nonSite: [] },
+      autoCreated: [],
+    };
   }
   const covered = loaded.extraction.coveredRange;
   const today = toYmdLocal(new Date());
@@ -241,5 +279,10 @@ export async function createSharedSyncDiffReport(input: {
     entries,
     range,
   });
-  return { source: { fileName: loaded.fileName, mtimeMs: loaded.mtimeMs, kind: loaded.source }, range, ...diff };
+  const [existingSites, autoCreated] = await Promise.all([
+    prisma.site.findMany({ where: { kind: input.kind }, select: { name: true } }),
+    readAutoCreateLog(input.kind),
+  ]);
+  const siteNames = buildSiteNameReview({ rows: loaded.extraction.rows, existingSiteNames: existingSites.map((site) => site.name) });
+  return { source: { fileName: loaded.fileName, mtimeMs: loaded.mtimeMs, kind: loaded.source }, range, ...diff, siteNames, autoCreated: autoCreated.slice(-100) };
 }

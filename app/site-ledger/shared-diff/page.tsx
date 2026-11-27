@@ -60,6 +60,46 @@ function CellView({ cell }: { cell: DiffCell }) {
 }
 
 // 原本(作業表☆)とアプリの週予定を突き合わせる読み取り専用の確認ページ。削除や更新はしない。
+function NameList({ title, items }: { title: string; items: SharedSyncDiffReport['siteNames']['certain'] }) {
+  if (items.length === 0) return null;
+  return (
+    <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
+      <summary className="cursor-pointer font-semibold">{title}({items.length}件)</summary>
+      <ul className="mt-1 max-h-80 overflow-y-auto pl-4">
+        {items.map((i) => (
+          <li key={i.name}>
+            {i.name} <span className="text-zinc-500">×{i.count}{i.reason ? ` / ${i.reason}` : ''}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function SiteNameSection({ names, autoCreated }: { names: SharedSyncDiffReport['siteNames']; autoCreated: SharedSyncDiffReport['autoCreated'] }) {
+  return (
+    <div className="space-y-2">
+      <div className="font-semibold">
+        現場台帳に無い原本の名前(自動作成: {names.autoCreateEnabled ? '有効' : '無効(表示のみ・作成しません)'})
+      </div>
+      <NameList title="自動作成の候補(確実)" items={names.certain} />
+      <NameList title="要確認(作成しない)" items={names.uncertain} />
+      <NameList title="現場ではない語(作成しない)" items={names.nonSite} />
+      {autoCreated.length > 0 ? (
+        <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
+          <summary className="cursor-pointer font-semibold">自動作成の記録(直近 {autoCreated.length} 件)</summary>
+          <ul className="mt-1 max-h-60 overflow-y-auto pl-4">
+            {autoCreated.map((a) => (
+              <li key={a.siteId}>{a.name} <span className="text-zinc-500">{a.createdAt}</span></li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+// 原本(作業表☆)とアプリの週予定を突き合わせる読み取り専用の確認ページ。削除や更新はしない。
 export default function SharedDiffPage() {
   const { hasScheduleEditPermission, loaded } = useSchedulePermissions();
   const [busy, setBusy] = useState(false);
@@ -136,6 +176,7 @@ export default function SharedDiffPage() {
               </ul>
             </div>
           ) : null}
+          <SiteNameSection names={report.siteNames} autoCreated={report.autoCreated} />
           <div className="overflow-x-auto">
             <table className="w-full min-w-[800px] text-left">
               <thead>
