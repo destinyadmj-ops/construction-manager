@@ -15,7 +15,7 @@
 param(
   [string]$ServerUrl,
   [string]$SourceDir,
-  [int]$IntervalMinutes = 5,
+  [int]$IntervalMinutes = 2,
   [switch]$Uninstall,
   [switch]$RemoveFiles,
   [switch]$SkipTestRun

@@ -159,6 +159,8 @@ type SharedSyncStatusView = {
   ledger: SharedSyncRunStatusView | null;
   health: { schedule: SharedSyncHealthView | null; ledger: SharedSyncHealthView | null };
   upload: SharedSyncUploadView | null;
+  slipUpload?: { fileName: string; receivedAt: string; via: string } | null;
+  editHold?: { schedule: { active: boolean; warn: boolean; text: string | null }; ledger: { active: boolean; warn: boolean; text: string | null } };
 };
 
 function formatSyncTime(iso: string): string {
@@ -1040,13 +1042,27 @@ export default function SiteLedgerPage() {
                 <div className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-300" data-testid="shared-sync-status">
                   {describeSharedSyncStatus('週予定の同期(5分おき)', sharedSyncStatus.schedule, sharedSyncStatus.health.schedule)}
                   <br />
-                  {describeSharedSyncStatus('台帳・関係会社の反映(30分おき)', sharedSyncStatus.ledger, sharedSyncStatus.health.ledger)}
+                  {describeSharedSyncStatus('台帳・関係会社の反映(5分おき)', sharedSyncStatus.ledger, sharedSyncStatus.health.ledger)}
                   {sharedSyncStatus.upload ? (
                     <div data-testid="shared-sync-upload-status">
                       会社PCからの原本送信: {sharedSyncStatus.upload.meta ? `最終受信 ${formatSyncTime(sharedSyncStatus.upload.meta.receivedAt)}(${sharedSyncStatus.upload.meta.via === 'manual' ? '手動' : '自動'})` : '受信なし'}
                       {sharedSyncStatus.upload.lastContactAt ? ` / 最終連絡 ${formatSyncTime(sharedSyncStatus.upload.lastContactAt)}` : ''}
                     </div>
                   ) : null}
+                  {sharedSyncStatus.upload && sharedSyncStatus.slipUpload !== undefined ? (
+                    <div data-testid="shared-sync-slip-upload-status">
+                      作業伝票の送信: {sharedSyncStatus.slipUpload ? `最終受信 ${formatSyncTime(sharedSyncStatus.slipUpload.receivedAt)}(${sharedSyncStatus.slipUpload.via === 'manual' ? '手動' : '自動'})` : '受信なし'}
+                    </div>
+                  ) : null}
+                  {(['schedule', 'ledger'] as const).map((scope) => {
+                    const hold = sharedSyncStatus.editHold?.[scope];
+                    if (!hold?.active || !hold.text) return null;
+                    return (
+                      <div key={`hold-${scope}`} className={hold.warn ? 'text-amber-700 dark:text-amber-300' : undefined} data-testid={`shared-sync-hold-${scope}`}>
+                        {scope === 'schedule' ? '週予定' : '台帳・関係会社'}: {hold.text}
+                      </div>
+                    );
+                  })}
                   {sharedSyncStatus.upload?.health.level === 'warn' ? (
                     <div className="text-amber-700 dark:text-amber-300" data-testid="shared-sync-upload-warning">
                       注意: 会社PCからの原本送信: {sharedSyncStatus.upload.health.reasons.join(' / ')}

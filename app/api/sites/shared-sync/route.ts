@@ -3,6 +3,8 @@ import { SharedSyncError, getSharedSyncPreview, runSharedSync } from '@/server/s
 import { readSharedPollerTicks, readSharedSyncStatuses } from '@/server/shared-sync-status';
 import { readAgentContact, readUploadMeta } from '@/server/shared-upload';
 import { evaluateSharedSyncHealth } from '@/shared/shared-sync-health';
+import { readEditHold } from '@/server/edit-session';
+import { describeEditHold } from '@/shared/edit-session';
 import { evaluateUploadHealth } from '@/shared/shared-sync-upload';
 import { z } from 'zod';
 
@@ -46,13 +48,22 @@ export async function GET(request: Request) {
     const targetTerm = toTargetTerm(query.success ? query.data.targetTerm : undefined);
 
     const preview = await getSharedSyncPreview({ kind, targetTerm });
-    const [status, poller, uploadMeta, agentContact] = await Promise.all([
+    const [status, poller, uploadMeta, agentContact, slipMeta, scheduleHold, bookHold] = await Promise.all([
       readSharedSyncStatuses(kind),
       readSharedPollerTicks(kind),
       readUploadMeta(),
       readAgentContact(),
+      readUploadMeta('slip'),
+      readEditHold('schedule'),
+      readEditHold('book'),
     ]);
     const nowMs = Date.now();
+    // 編集中のため同期を一時停止している状態(2時間超で注意)
+    const editHold = {
+      schedule: describeEditHold(scheduleHold, nowMs),
+      ledger: describeEditHold(bookHold, nowMs),
+    };
+    const slipUpload = slipMeta ? { fileName: slipMeta.fileName, receivedAt: slipMeta.receivedAt, via: slipMeta.via, sizeBytes: slipMeta.sizeBytes } : null;
     const health = {
       schedule: evaluateSharedSyncHealth({ scope: 'schedule', run: status.schedule, poller: poller.schedule, nowMs }),
       ledger: evaluateSharedSyncHealth({ scope: 'ledger', run: status.ledger, poller: poller.ledger, nowMs }),
@@ -66,7 +77,7 @@ export async function GET(request: Request) {
           health: evaluateUploadHealth({ meta: uploadMeta, contact: agentContact, nowMs }),
         }
       : null;
-    return Response.json({ ...preview, status, poller, health, upload }, { headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ ...preview, status, poller, health, upload, slipUpload, editHold }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     const message = error instanceof Error ? error.message : '共有フォルダの確認に失敗しました';
     return Response.json({ ok: false, error: message }, { status: 500 });
