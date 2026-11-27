@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSchedulePermissions } from '../../user-gate';
 import { gzipIfSupported } from '@/shared/gzip-client';
+import { DRAFT_INTERVAL_MS, EDIT_HEARTBEAT_MS, EDIT_IDLE_AUTOSAVE_MS } from '@/shared/edit-session';
 import type { WorkSlipBookSnapshot } from '@/shared/work-slip-book-convert';
 import type { WorkSlipBookEditorHandle } from './work-slip-book-editor';
 
@@ -16,7 +17,21 @@ const WorkSlipBookEditor = dynamic(() => import('./work-slip-book-editor'), {
 
 type Meta = { version: number; updatedAt: string; updatedByName: string | null; source: string; sourceFileName: string | null };
 
-const SOURCE_LABEL: Record<string, string> = { import: '共有フォルダ取込', upload: 'Excelアップロード', edit: '編集', restore: '履歴から復元' };
+const SOURCE_LABEL: Record<string, string> = { import: '共有フォルダ取込', upload: 'Excelアップロード', edit: '編集', autosave: '自動保存', restore: '履歴から復元' };
+const IDLE_MESSAGE = '30分操作がなかったため、自動保存して、編集を終了しました。続けるには、編集を押してください';
+
+type DraftInfo = { baseVersion: number; savedAt: string; stale: boolean };
+
+// 検証用: ?idleMs=ミリ秒(5000以上)で「操作なし」の判定時間を短くできる
+function readIdleMs(): number {
+  if (typeof window === 'undefined') return EDIT_IDLE_AUTOSAVE_MS;
+  const raw = Number(new URLSearchParams(window.location.search).get('idleMs'));
+  return Number.isFinite(raw) && raw >= 5000 ? raw : EDIT_IDLE_AUTOSAVE_MS;
+}
+
+const SESSION_URL = '/api/edit-session';
+const sessionBody = (action: 'start' | 'heartbeat' | 'end', sessionId: string, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ action, scope: 'book', sessionId, ...extra });
 const btn =
   'rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800';
 
@@ -35,6 +50,16 @@ export default function WorkSlipBookPage() {
   const [restoreVersion, setRestoreVersion] = useState('');
   const handleRef = useRef<WorkSlipBookEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [editorCount, setEditorCount] = useState(0);
+  const [draft, setDraft] = useState<DraftInfo | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const baseVersionRef = useRef<number | null>(null);
+  const dirtyTickRef = useRef(0);
+  const draftSentTickRef = useRef(0);
+  const lastActivityRef = useRef(Date.now());
+  const draftBusyRef = useRef(false);
+  const finishingRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,6 +75,7 @@ export default function WorkSlipBookPage() {
       }
       handleRef.current = null;
       setMeta(j.meta ?? null);
+      baseVersionRef.current = j.meta?.version ?? null;
       setSnapshot(j.snapshot ?? null);
       setEditorKey((k) => k + 1);
       setDirty(false);
@@ -75,11 +101,12 @@ export default function WorkSlipBookPage() {
 
   const save = useCallback(async () => {
     const data = handleRef.current?.getSnapshot();
-    if (!data || !meta || busy) return;
+    const baseVersion = baseVersionRef.current ?? meta?.version;
+    if (!data || !meta || baseVersion == null || busy || !editing) return;
     setBusy(true);
     setMsg(null);
     try {
-      const json = new Blob([JSON.stringify({ baseVersion: meta.version, snapshot: data })], { type: 'application/json' });
+      const json = new Blob([JSON.stringify({ baseVersion, snapshot: data })], { type: 'application/json' });
       const { blob, gzipped } = await gzipIfSupported(json);
       const r = await fetch('/api/work-slip-book', {
         method: 'PUT',
@@ -97,13 +124,20 @@ export default function WorkSlipBookPage() {
         return;
       }
       setMeta(j.meta);
+      baseVersionRef.current = j.meta.version;
       setDirty(false);
       setVersions((prev) => [j.meta!.version, ...prev]);
+      // 保存で編集を終え、閲覧のみに戻す(下書きはサーバーで破棄済み)
+      const sid = sessionIdRef.current;
+      sessionIdRef.current = null;
+      setEditing(false);
+      if (sid) await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('end', sid) }).catch(() => null);
+      setDraft(null);
       setMsg('保存しました。現場台帳・関係会社へ反映中です。');
     } finally {
       setBusy(false);
     }
-  }, [busy, meta]);
+  }, [busy, meta, editing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -115,6 +149,219 @@ export default function WorkSlipBookPage() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [save]);
+
+  const markDirty = useCallback(() => {
+    dirtyTickRef.current += 1;
+    lastActivityRef.current = Date.now();
+    setDirty(true);
+  }, []);
+
+  // 編集中の下書きをサーバーへ送る(変更がなければ送らない)。保存先はユーザーごとに最新1件。
+  const uploadDraft = useCallback(async (): Promise<boolean> => {
+    const sid = sessionIdRef.current;
+    const baseVersion = baseVersionRef.current;
+    const data = handleRef.current?.getSnapshot();
+    if (!sid || baseVersion == null || !data || draftBusyRef.current) return false;
+    draftBusyRef.current = true;
+    const tick = dirtyTickRef.current;
+    try {
+      const { blob, gzipped } = await gzipIfSupported(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+      const r = await fetch('/api/work-slip-book/draft', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'x-base-version': String(baseVersion), 'x-session-id': sid, ...(gzipped ? { 'x-body-encoding': 'gzip' } : {}) },
+        body: blob,
+      });
+      if (r.ok) draftSentTickRef.current = tick;
+      return r.ok;
+    } catch {
+      return false;
+    } finally {
+      draftBusyRef.current = false;
+    }
+  }, []);
+
+  const startEditing = useCallback(async () => {
+    if (!meta || busy || editing) return;
+    const sid = crypto.randomUUID();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('start', sid, { baseVersion: meta.version }) });
+      const j = (await r.json().catch(() => null)) as { ok?: boolean; count?: number; error?: string } | null;
+      if (!r.ok || !j?.ok) {
+        setMsg(`編集を開始できません: ${j?.error ?? r.status}`);
+        return;
+      }
+      sessionIdRef.current = sid;
+      baseVersionRef.current = meta.version;
+      lastActivityRef.current = Date.now();
+      dirtyTickRef.current = 0;
+      draftSentTickRef.current = 0;
+      setEditorCount(j.count ?? 1);
+      setEditing(true);
+    } finally {
+      setBusy(false);
+    }
+  }, [meta, busy, editing]);
+
+  // 編集終了(保存せず): 未保存の変更と下書きを破棄して最新を読み直す
+  const stopEditing = useCallback(async () => {
+    if (!editing || busy) return;
+    if (dirty && !window.confirm('未保存の変更があります。破棄して編集を終了しますか？')) return;
+    const sid = sessionIdRef.current;
+    sessionIdRef.current = null;
+    setEditing(false);
+    if (sid) await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('end', sid) }).catch(() => null);
+    await fetch('/api/work-slip-book/draft', { method: 'DELETE' }).catch(() => null);
+    setDraft(null);
+    await load();
+    setMsg('編集を終了しました。');
+  }, [editing, busy, dirty, load]);
+
+  // 操作が無い・通信が途切れた・タブを閉じた: 最新の下書きを自動保存して編集を終える
+  const finishByAutosave = useCallback(
+    async (message: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || finishingRef.current) return;
+      finishingRef.current = true;
+      try {
+        if (dirtyTickRef.current > draftSentTickRef.current) await uploadDraft();
+        sessionIdRef.current = null;
+        setEditing(false);
+        let autosaved: string | null = null;
+        try {
+          const r = await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('end', sid, { autosave: true }) });
+          autosaved = ((await r.json().catch(() => null)) as { autosaved?: string | null } | null)?.autosaved ?? null;
+        } catch {
+          autosaved = 'failed';
+        }
+        await load();
+        setMsg(autosaved === 'stale' ? '他の人が先に保存していたため自動保存できませんでした。下書きは残してあります。' : autosaved === 'failed' ? '自動保存に失敗しました。下書きは残してあります。' : message);
+      } finally {
+        finishingRef.current = false;
+      }
+    },
+    [load, uploadDraft],
+  );
+
+  // ハートビート(30秒)と下書き送信(30秒)。サーバーが回収済み(通信途切れ)なら編集を終えた表示にする。
+  useEffect(() => {
+    if (!editing) return;
+    const timer = window.setInterval(async () => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      try {
+        const r = await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('heartbeat', sid) });
+        const j = (await r.json().catch(() => null)) as { alive?: boolean; count?: number } | null;
+        if (j && typeof j.count === 'number') setEditorCount(j.count);
+        if (j && j.alive === false) {
+          sessionIdRef.current = null;
+          setEditing(false);
+          await load();
+          setMsg('通信が途切れたため、自動保存して、編集を終了しました。続けるには、編集を押してください');
+          return;
+        }
+      } catch {
+        // 一時的な通信失敗は次の周期で再試行する
+      }
+      if (dirtyTickRef.current > draftSentTickRef.current) await uploadDraft();
+    }, Math.min(EDIT_HEARTBEAT_MS, DRAFT_INTERVAL_MS));
+    return () => window.clearInterval(timer);
+  }, [editing, load, uploadDraft]);
+
+  // 操作が無い時間(既定30分)を超えたら自動保存して終了。操作の記録はキー・ポインタ・スクロール。
+  useEffect(() => {
+    if (!editing) return;
+    const idleMs = readIdleMs();
+    const touch = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const events = ['keydown', 'pointerdown', 'wheel'] as const;
+    events.forEach((name) => window.addEventListener(name, touch, { passive: true }));
+    const timer = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= idleMs) void finishByAutosave(IDLE_MESSAGE);
+    }, Math.min(5000, idleMs));
+    return () => {
+      events.forEach((name) => window.removeEventListener(name, touch));
+      window.clearInterval(timer);
+    };
+  }, [editing, finishByAutosave]);
+
+  // タブを閉じる/離れる: 最後に送った下書きを自動保存して終了(終了通知は keepalive で送る)
+  useEffect(() => {
+    if (!editing) return;
+    const onPageHide = () => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      void fetch(SESSION_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: sessionBody('end', sid, { autosave: true }) });
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [editing]);
+
+  // 編集中の人数(閲覧中も30秒ごとに更新)と、自分の下書きの有無
+  useEffect(() => {
+    if (!loaded || !hasScheduleEditPermission) return;
+    const refresh = async () => {
+      const r = await fetch(`${SESSION_URL}?scope=book`, { cache: 'no-store' }).catch(() => null);
+      const j = (await r?.json().catch(() => null)) as { count?: number } | null;
+      if (j && typeof j.count === 'number') setEditorCount(j.count);
+    };
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (!sessionIdRef.current) void refresh();
+    }, EDIT_HEARTBEAT_MS);
+    return () => window.clearInterval(timer);
+  }, [loaded, hasScheduleEditPermission]);
+
+  useEffect(() => {
+    if (!loaded || !hasScheduleEditPermission) return;
+    void (async () => {
+      const r = await fetch('/api/work-slip-book/draft', { cache: 'no-store' }).catch(() => null);
+      const j = (await r?.json().catch(() => null)) as { draft?: DraftInfo | null } | null;
+      if (j?.draft) setDraft(j.draft);
+    })();
+  }, [loaded, hasScheduleEditPermission]);
+
+  const restoreDraft = useCallback(async () => {
+    if (!draft || busy || editing) return;
+    setBusy(true);
+    try {
+      const r = await fetch('/api/work-slip-book/draft?full=1', { cache: 'no-store' });
+      const j = (await r.json().catch(() => null)) as { draft?: (DraftInfo & { snapshot?: WorkSlipBookSnapshot }) | null } | null;
+      if (!r.ok || !j?.draft?.snapshot) {
+        setMsg('下書きを読み込めませんでした。');
+        return;
+      }
+      const sid = crypto.randomUUID();
+      const s = await fetch(SESSION_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sessionBody('start', sid, { baseVersion: j.draft.baseVersion }) });
+      if (!s.ok) {
+        setMsg('編集を開始できないため、下書きを復元できません。');
+        return;
+      }
+      sessionIdRef.current = sid;
+      // 保存時は下書きの元の版を基準にする(他の人が先に保存していれば 409 で上書きを防ぐ)
+      baseVersionRef.current = j.draft.baseVersion;
+      lastActivityRef.current = Date.now();
+      dirtyTickRef.current = 1;
+      draftSentTickRef.current = 0;
+      handleRef.current = null;
+      setSnapshot(j.draft.snapshot);
+      setEditorKey((k) => k + 1);
+      setEditing(true);
+      setDirty(true);
+      setDraft(null);
+      setMsg(j.draft.stale ? '下書きを復元しました。他の人が先に保存しているため、保存すると競合します(内容の確認用)。' : '下書きを復元しました。内容を確認して保存してください。');
+    } finally {
+      setBusy(false);
+    }
+  }, [draft, busy, editing]);
+
+  const discardDraft = useCallback(async () => {
+    if (!window.confirm('下書きを破棄します。よろしいですか？')) return;
+    await fetch('/api/work-slip-book/draft', { method: 'DELETE' }).catch(() => null);
+    setDraft(null);
+  }, []);
 
   const post = useCallback(
     async (url: string, init: RequestInit, done: string) => {
@@ -163,7 +410,13 @@ export default function WorkSlipBookPage() {
           </span>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <button type="button" className={btn} disabled={!dirty || busy || !meta || conflict} onClick={() => void save()}>保存 (Ctrl+S)</button>
+          {editorCount > 0 ? <span className="text-[11px] text-amber-700 dark:text-amber-300" data-testid="work-slip-book-editor-count">現在 {editorCount} 人が編集中</span> : null}
+          {editing ? (
+            <button type="button" className={btn} disabled={busy} onClick={() => void stopEditing()} data-testid="work-slip-book-stop-edit">編集終了</button>
+          ) : (
+            <button type="button" className={btn} disabled={busy || !meta} onClick={() => void startEditing()} data-testid="work-slip-book-edit">編集</button>
+          )}
+          <button type="button" className={btn} disabled={!editing || !dirty || busy || !meta || conflict} onClick={() => void save()}>保存 (Ctrl+S)</button>
           <a className={`${btn} ${meta ? '' : 'pointer-events-none opacity-50'}`} href="/api/work-slip-book/download">Excelでダウンロード</a>
           <input
             ref={fileRef}
@@ -182,11 +435,11 @@ export default function WorkSlipBookPage() {
               void post('/api/work-slip-book/import', { method: 'POST', body: fd }, 'Excelで置き換えました。');
             }}
           />
-          <button type="button" className={btn} disabled={busy} onClick={() => fileRef.current?.click()}>Excelで置き換え</button>
+          <button type="button" className={btn} disabled={busy || !editing} onClick={() => fileRef.current?.click()}>Excelで置き換え</button>
           <button
             type="button"
             className={btn}
-            disabled={busy}
+            disabled={busy || !editing}
             onClick={() => {
               if (!confirmDiscard()) return;
               if (meta && !window.confirm('現在のブックの、セルの内容を共有フォルダの作業伝票の内容に更新します。列幅・書式などの設定は維持されます（履歴に残ります）。行・列が挿入/削除されている場合、内容は位置どおりに入るためずれます。よろしいですか？')) return;
@@ -202,7 +455,7 @@ export default function WorkSlipBookPage() {
           <button
             type="button"
             className={btn}
-            disabled={busy || !restoreVersion || Number(restoreVersion) === meta?.version}
+            disabled={busy || !editing || !restoreVersion || Number(restoreVersion) === meta?.version}
             onClick={() => {
               if (!confirmDiscard() || !window.confirm(`v${restoreVersion} を新しい版として復元します。よろしいですか？`)) return;
               void post('/api/work-slip-book/versions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: Number(restoreVersion) }) }, `v${restoreVersion} を復元しました。`);
@@ -216,6 +469,15 @@ export default function WorkSlipBookPage() {
         </div>
       </div>
       {msg ? <div className="text-xs text-zinc-600 dark:text-zinc-300" role="status">{msg}</div> : null}
+      {draft && !editing ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-3 py-2 text-xs text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100" data-testid="work-slip-book-draft-banner">
+              <span>
+                下書きがあります({new Date(draft.savedAt).toLocaleString('ja-JP')}保存)。{draft.stale ? '他の人が先に保存しているため、保存すると競合します(内容の確認用)。' : ''}
+              </span>
+          <button type="button" className={btn} disabled={busy} onClick={() => void restoreDraft()}>復元</button>
+          <button type="button" className={btn} disabled={busy} onClick={() => void discardDraft()}>破棄</button>
+        </div>
+      ) : null}
       {sharedMissing ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" data-testid="work-slip-book-shared-missing">
           <span>このPCから共有フォルダ（\\192.168.0.210\guest\共有フォルダ）の「第32期作業伝票」を直接選んで作成できます。</span>
@@ -235,7 +497,8 @@ export default function WorkSlipBookPage() {
           <WorkSlipBookEditor
             key={editorKey}
             snapshot={snapshot}
-            onDirty={() => setDirty(true)}
+            readOnly={!editing}
+            onDirty={markDirty}
             onReady={(h) => {
               handleRef.current = h;
             }}

@@ -20,14 +20,23 @@ type Props = {
   snapshot: WorkSlipBookSnapshot;
   onDirty: () => void;
   onReady: (handle: WorkSlipBookEditorHandle) => void;
+  /** true の間は閲覧のみ(「編集」を押した人だけ編集できる) */
+  readOnly?: boolean;
 };
 
 // snapshot が変わるたびに(親が key で)作り直す。Univer 本体は初回描画時のみ生成する。
-export default function WorkSlipBookEditor({ snapshot, onDirty, onReady }: Props) {
+export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnly = false }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const callbacks = useRef({ onDirty, onReady });
   callbacks.current = { onDirty, onReady };
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const bookRef = useRef<{ setEditable: (editable: boolean) => unknown } | null>(null);
   const [api, setApi] = useState<UniverApi | null>(null);
+
+  useEffect(() => {
+    bookRef.current?.setEditable(!readOnly);
+  }, [readOnly]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -39,6 +48,8 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady }: Props
       presets: [UniverSheetsCorePreset({ container })],
     });
     const book = univerAPI.createWorkbook(snapshot as never);
+    bookRef.current = book;
+    book.setEditable(!readOnlyRef.current);
     setApi(univerAPI);
     callbacks.current.onReady({ getSnapshot: () => (book.save() as unknown as WorkSlipBookSnapshot) ?? null });
 
@@ -56,6 +67,7 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady }: Props
     return () => {
       window.clearTimeout(timer);
       listener.dispose();
+      bookRef.current = null;
       setApi(null);
       univer.dispose();
     };
@@ -65,7 +77,7 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady }: Props
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" data-testid="work-slip-book-editor" />
-      {api ? <SizeControls api={api} /> : null}
+      {api && !readOnly ? <SizeControls api={api} /> : null}
     </div>
   );
 }
