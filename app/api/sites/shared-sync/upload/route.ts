@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { requireScheduleEditor } from '@/server/auth/schedule-edit';
+import { kickSharedSync } from '@/server/shared-sync-kick';
 import { countRateLimitHit, readRateLimitCount } from '@/server/rate-limit';
 import { readUploadMeta, recordAgentContact, saveUpload, sha256Hex } from '@/server/shared-upload';
 import {
@@ -150,5 +151,7 @@ export async function POST(request: Request) {
   const meta = await saveUpload({ bytes: body, fileName: fileName.normalize('NFKC').trim(), sourceMtimeMs: Math.floor(mtime), via: auth.via, kind });
   if (!meta) return json({ ok: false, error: '保存先(Redis)に接続できません' }, 503);
   console.log(`[shared-upload] received via=${auth.via} kind=${kind} size=${meta.sizeBytes} sha256=${sha256.slice(0, 12)}`);
+  // 変更を受けたら周期を待たずに worker へ同期を要求する(編集中なら worker が保留し、終了後に追従する)
+  await kickSharedSync(kind === 'slip' ? 'ledger' : 'schedule', 'upload').catch(() => undefined);
   return json({ ok: true, changed: true, sha256, receivedAt: meta.receivedAt }, 200);
 }

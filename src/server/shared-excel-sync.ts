@@ -15,6 +15,7 @@ import { describeSharedFolderAccessFailure } from '@/shared/shared-sync-health';
 import { buildSuppressionSet, isAppEditedSyncMeta, isSuppressedByTombstone } from '@/shared/shared-sync-protection';
 import { readSyncTombstones } from '@/server/shared-sync-tombstones';
 import { ensureAutoCreatedSites, isSiteAutoCreateEnabled } from '@/server/site-auto-create';
+import { confirmCandidates } from '@/server/create-confirm';
 import { saveSyncRedDays } from '@/server/shared-sync-red-days';
 import { isRedHeaderDay } from '@/shared/shared-sync-red-days';
 import { getUploadedWorkTableFile } from '@/server/shared-upload';
@@ -90,6 +91,8 @@ type SharedSyncCounts = {
   unknownUsers: number;
   furiganaSitesBackfilled: number;
   furiganaSummariesBackfilled: number;
+  /** 現場の自動作成で、連続2回の確認待ちにした件数(0 になるまで再同期が必要) */
+  createPending: number;
 };
 
 type SharedSyncUserRecord = {
@@ -1616,7 +1619,21 @@ async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSync
     unknownUsers: 0,
     furiganaSitesBackfilled: 0,
     furiganaSummariesBackfilled: 0,
+    createPending: 0,
   };
+
+  // 自動保存のブックから現場を新規作成するときは、連続2回の同期で同じ行が出たものだけ作る(入力途中の名前で作らない)。
+  const ledgerCreateGate = bookMeta?.source === 'autosave';
+  const ledgerCreateKey = (row: WorkSlipLedgerRow) => `${normalizeKey(row.companyName ?? '')}|${normalizeKey(row.siteName)}`;
+  let ledgerConfirmed: Set<string> | null = null;
+  if (ledgerCreateGate) {
+    const candidates: string[] = [];
+    for (const row of ledgerRows) {
+      const hit = await findMatchingSite({ companyName: row.companyName, name: row.siteName, kind });
+      if (!hit.site) candidates.push(ledgerCreateKey(row));
+    }
+    ledgerConfirmed = (await confirmCandidates(`ledger:${kind}`, candidates)).confirmed;
+  }
 
   const touchedSiteIds = new Set<string>();
 
@@ -1666,6 +1683,11 @@ async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSync
 
     if (duplicate.site && conflictByNameOnly) {
       counts.sitesSkipped += 1;
+      continue;
+    }
+
+    if (ledgerConfirmed && !ledgerConfirmed.has(ledgerCreateKey(row))) {
+      counts.createPending += 1;
       continue;
     }
 
@@ -2140,7 +2162,8 @@ async function syncScheduleEntries(args: {
         if (!matchSite({ companyName: row.companyName, name: entry.siteName }).site) unmatchedNames.push(entry.siteName);
       }
     }
-    const auto = await ensureAutoCreatedSites({ kind, names: unmatchedNames });
+    const auto = await ensureAutoCreatedSites({ kind, names: unmatchedNames, confirm: true });
+    counts.createPending += auto.pending;
     if (auto.created > 0) {
       console.info(`[shared-sync] auto-created sites: kind=${kind} created=${auto.created} review=${auto.review.length}`);
       matchSite = await createSiteMatcher(kind);

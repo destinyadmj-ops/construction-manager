@@ -91,7 +91,7 @@ export type SharedPollerTick = {
   kind: SiteKind;
   /** tick を実行した時刻(ISO)。worker が生きている証拠(ハートビート) */
   at: string;
-  reason: 'enqueued' | 'no-sources' | 'previous-pending' | 'unchanged' | 'error';
+  reason: 'enqueued' | 'no-sources' | 'previous-pending' | 'unchanged' | 'edit-hold' | 'error';
   message?: string;
   /** 直近で同期ジョブを投入した時刻(ISO) */
   lastEnqueuedAt?: string;

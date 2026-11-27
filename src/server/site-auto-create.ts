@@ -2,6 +2,7 @@ import { prisma } from '@/server/db/prisma';
 import { Prisma } from '@/generated/prisma';
 import { classifySiteName, expandSiteNameParts } from '@/shared/site-name-class';
 import { normalizeSiteLookupKey } from '@/shared/site-lookup';
+import { confirmCandidates } from '@/server/create-confirm';
 
 // 作業表☆に出てくる現場名のうち「現場として確実」なものだけ、現場台帳(Site)へ名前だけで自動作成する。
 // 既定は有効(ユーザー指示 2026-11-27)。SHARED_SYNC_AUTO_CREATE_SITES=0|false|off で止められる。迷う名前(要確認)・現場ではない語は作らない。
@@ -83,18 +84,27 @@ async function writeAutoCreateLog(kind: Kind, value: AutoCreateLogEntry[]): Prom
 export async function ensureAutoCreatedSites(input: {
   kind: Kind;
   names: Iterable<string>;
-}): Promise<{ created: number; review: AutoCreatePlan['review'] }> {
-  if (!isSiteAutoCreateEnabled()) return { created: 0, review: [] };
+  /** true のとき、連続2回の同期で候補に出た名前だけ作る(1回目は保留) */
+  confirm?: boolean;
+}): Promise<{ created: number; review: AutoCreatePlan['review']; pending: number }> {
+  if (!isSiteAutoCreateEnabled()) return { created: 0, review: [], pending: 0 };
   // 会社名が違っても同じ名前の現場が既にあれば作らない(同名の重複を作らない)
   const existingKeys = new Set((await prisma.site.findMany({ where: { kind: input.kind }, select: { name: true } })).map((site) => siteAutoCreateKey(site.name)));
   const plan = planAutoCreateSites({ names: input.names, hasMatch: (name) => existingKeys.has(siteAutoCreateKey(name)) });
+  let toCreate = plan.toCreate;
+  let pending = 0;
+  if (input.confirm) {
+    const result = await confirmCandidates(`auto:${input.kind}`, plan.toCreate.map(siteAutoCreateKey));
+    toCreate = plan.toCreate.filter((name) => result.confirmed.has(siteAutoCreateKey(name)));
+    pending = result.pending.length;
+  }
   const added: AutoCreateLogEntry[] = [];
-  for (const name of plan.toCreate) {
+  for (const name of toCreate) {
     const site = await prisma.site.create({ data: { name, kind: input.kind }, select: { id: true, name: true } });
     added.push({ siteId: site.id, name: site.name, kind: input.kind, createdAt: new Date().toISOString() });
   }
   if (added.length > 0) await writeAutoCreateLog(input.kind, [...(await readAutoCreateLog(input.kind)), ...added].slice(-LOG_LIMIT));
-  return { created: added.length, review: plan.review };
+  return { created: added.length, review: plan.review, pending };
 }
 
 // 人が指示したときだけ呼ぶ一括取り消し。作成記録にある現場へ紐づいた予定の現場リンクを外し、現場を削除する。

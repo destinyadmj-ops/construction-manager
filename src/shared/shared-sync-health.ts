@@ -15,7 +15,7 @@ export type SyncRunSnapshot = {
 
 export type PollerTickSnapshot = {
   at: string;
-  reason: 'enqueued' | 'no-sources' | 'previous-pending' | 'unchanged' | 'error';
+  reason: 'enqueued' | 'no-sources' | 'previous-pending' | 'unchanged' | 'edit-hold' | 'error';
   message?: string | null;
 };
 
@@ -63,6 +63,8 @@ export function evaluateSharedSyncHealth(input: {
   const pollerFresh = !!poller && minutesAgo(nowMs, poller.at) * 60_000 <= staleMs;
   // 原本に変化がなく同期を省いている間は、ポーラーが動いていて再同期の期限内であれば正常
   if (pollerFresh && poller?.reason === 'unchanged' && successAgeMs != null && successAgeMs <= UNCHANGED_OK_MAX_AGE_MS) return { level: 'ok', reasons: [] };
+  // 編集中のため同期を一時停止している間は正常(2時間超の注意は編集保留の表示側で出す)
+  if (pollerFresh && poller?.reason === 'edit-hold') return { level: 'ok', reasons: [] };
   // 起動直後など、まだ成功記録が無いだけで同期ジョブは投入済みの間は警告しない
   if (successAgeMs == null && pollerFresh && poller?.reason === 'enqueued' && run?.result !== 'failed') return { level: 'ok', reasons: [] };
 
