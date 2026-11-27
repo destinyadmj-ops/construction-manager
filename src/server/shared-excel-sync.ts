@@ -162,7 +162,7 @@ function normalizeHeader(text: string): string {
     .toLocaleLowerCase('ja-JP');
 }
 
-function normalizeKey(text: string | null | undefined): string {
+export function normalizeKey(text: string | null | undefined): string {
   return normalizeRegistryText(text).replace(/\s+/g, '').toLocaleLowerCase('ja-JP');
 }
 
@@ -183,7 +183,7 @@ const USER_NAME_VARIANT_CHAR_MAP: ReadonlyMap<string, string> = new Map(
 );
 
 // User-name matching only; must not affect site/company registry keys.
-function normalizeUserKey(text: string | null | undefined): string {
+export function normalizeUserKey(text: string | null | undefined): string {
   const base = normalizeKey(text);
   let result = '';
   for (const ch of base) {
@@ -1040,14 +1040,14 @@ function addMinutes(d: Date, minutes: number): Date {
   return x;
 }
 
-function toYmdLocal(d: Date): string {
+export function toYmdLocal(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 }
 
-function hasSharedExcelSyncMeta(value: unknown): boolean {
+export function hasSharedExcelSyncMeta(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
   return !!obj.sharedExcelSync && typeof obj.sharedExcelSync === 'object' && !Array.isArray(obj.sharedExcelSync);
@@ -1523,6 +1523,25 @@ async function readWorkbookWithRetry(filePath: string, options?: { fontColors?: 
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
   }
+}
+
+// 読み取り専用: 同期と同じ入手元(受信した原本/共有フォルダ)から作業表☆を読み、抽出結果だけを返す(DBは変更しない)。差分レポート用。
+export async function loadSharedWorkTableForReport(): Promise<{
+  fileName: string;
+  mtimeMs: number;
+  source: 'upload' | 'folder';
+  extraction: WorkTableExtraction;
+} | null> {
+  const { files } = await discoverSharedFilesOrEmpty(null);
+  const file = files.workTable;
+  if (!file) return null;
+  const book = await readWorkbookWithRetry(file.filePath, { fontColors: true });
+  return {
+    fileName: file.fileName,
+    mtimeMs: file.mtimeMs,
+    source: 'uploadSha256' in file && file.uploadSha256 ? 'upload' : 'folder',
+    extraction: extractWorkTable(book, new Date(file.mtimeMs)),
+  };
 }
 
 async function runSharedSyncUnlocked(input: SharedSyncInput): Promise<SharedSyncRunResult> {
