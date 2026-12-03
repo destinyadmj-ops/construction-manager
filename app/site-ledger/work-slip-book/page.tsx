@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSchedulePermissions } from '../../user-gate';
 import { gzipIfSupported } from '@/shared/gzip-client';
-import { DRAFT_INTERVAL_MS, EDIT_HEARTBEAT_MS, EDIT_IDLE_AUTOSAVE_MS } from '@/shared/edit-session';
+import { DRAFT_DEBOUNCE_MS, DRAFT_KEEPALIVE_MAX_BYTES, DRAFT_MAX_WAIT_MS, EDIT_HEARTBEAT_MS, EDIT_IDLE_AUTOSAVE_MS } from '@/shared/edit-session';
 import type { WorkSlipBookSnapshot } from '@/shared/work-slip-book-convert';
 import type { WorkSlipBookEditorHandle } from './work-slip-book-editor';
 
@@ -57,6 +57,8 @@ export default function WorkSlipBookPage() {
   const baseVersionRef = useRef<number | null>(null);
   const dirtyTickRef = useRef(0);
   const draftSentTickRef = useRef(0);
+  const lastChangeAtRef = useRef(0);
+  const firstUnsentAtRef = useRef<number | null>(null);
   const lastActivityRef = useRef(Date.now());
   const draftBusyRef = useRef(false);
   const finishingRef = useRef(false);
@@ -113,10 +115,14 @@ export default function WorkSlipBookPage() {
         headers: { 'Content-Type': 'application/json', ...(gzipped ? { 'X-Body-Encoding': 'gzip' } : {}) },
         body: blob,
       });
-      const j = (await r.json().catch(() => null)) as { ok?: boolean; meta?: Meta; error?: string } | null;
+      const j = (await r.json().catch(() => null)) as { ok?: boolean; meta?: Meta; error?: string; currentVersion?: number } | null;
       if (r.status === 409) {
         setConflict(true);
-        setMsg('他の人が先に保存しました。最新を読み込み直すと、この画面の未保存の変更は破棄されます。');
+        setMsg(`他の人が先に保存しました(現在 v${j?.currentVersion ?? '?'}、この画面は v${baseVersion} から始まっています)。保存はできません。「下書きを別のブックとして保存」でこの内容をExcelに残してから、「最新を読み込む」を押してください。`);
+        return;
+      }
+      if (r.status === 403 && j?.error === 'EDIT_SESSION_REQUIRED') {
+        setMsg('編集中ではないため保存できません。編集を押してください(通信が長く途切れた場合は、自動保存されています)。');
         return;
       }
       if (!r.ok || !j?.ok || !j.meta) {
@@ -152,7 +158,10 @@ export default function WorkSlipBookPage() {
 
   const markDirty = useCallback(() => {
     dirtyTickRef.current += 1;
-    lastActivityRef.current = Date.now();
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastChangeAtRef.current = now;
+    firstUnsentAtRef.current ??= now;
     setDirty(true);
   }, []);
 
@@ -171,7 +180,10 @@ export default function WorkSlipBookPage() {
         headers: { 'Content-Type': 'application/json', 'x-base-version': String(baseVersion), 'x-session-id': sid, ...(gzipped ? { 'x-body-encoding': 'gzip' } : {}) },
         body: blob,
       });
-      if (r.ok) draftSentTickRef.current = tick;
+      if (r.ok) {
+        draftSentTickRef.current = tick;
+        firstUnsentAtRef.current = dirtyTickRef.current > tick ? Date.now() : null;
+      }
       return r.ok;
     } catch {
       return false;
@@ -197,6 +209,7 @@ export default function WorkSlipBookPage() {
       lastActivityRef.current = Date.now();
       dirtyTickRef.current = 0;
       draftSentTickRef.current = 0;
+      firstUnsentAtRef.current = null;
       setEditorCount(j.count ?? 1);
       setEditing(true);
     } finally {
@@ -244,7 +257,7 @@ export default function WorkSlipBookPage() {
     [load, uploadDraft],
   );
 
-  // ハートビート(30秒)と下書き送信(30秒)。サーバーが回収済み(通信途切れ)なら編集を終えた表示にする。
+  // ハートビート(30秒)。サーバーが回収済み(通信途切れ)なら編集を終えた表示にする。
   useEffect(() => {
     if (!editing) return;
     const timer = window.setInterval(async () => {
@@ -259,15 +272,26 @@ export default function WorkSlipBookPage() {
           setEditing(false);
           await load();
           setMsg('通信が途切れたため、自動保存して、編集を終了しました。続けるには、編集を押してください');
-          return;
         }
       } catch {
         // 一時的な通信失敗は次の周期で再試行する
       }
-      if (dirtyTickRef.current > draftSentTickRef.current) await uploadDraft();
-    }, Math.min(EDIT_HEARTBEAT_MS, DRAFT_INTERVAL_MS));
+    }, EDIT_HEARTBEAT_MS);
     return () => window.clearInterval(timer);
-  }, [editing, load, uploadDraft]);
+  }, [editing, load]);
+
+  // 下書き送信: 変更が止まって数秒後、または連続編集中でも最長で一定間隔ごとにまとめて送る。
+  useEffect(() => {
+    if (!editing) return;
+    const timer = window.setInterval(() => {
+      if (dirtyTickRef.current <= draftSentTickRef.current) return;
+      const now = Date.now();
+      const quiet = now - lastChangeAtRef.current >= DRAFT_DEBOUNCE_MS;
+      const waited = firstUnsentAtRef.current != null && now - firstUnsentAtRef.current >= DRAFT_MAX_WAIT_MS;
+      if (quiet || waited) void uploadDraft();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [editing, uploadDraft]);
 
   // 操作が無い時間(既定30分)を超えたら自動保存して終了。操作の記録はキー・ポインタ・スクロール。
   useEffect(() => {
@@ -287,12 +311,26 @@ export default function WorkSlipBookPage() {
     };
   }, [editing, finishByAutosave]);
 
-  // タブを閉じる/離れる: 最後に送った下書きを自動保存して終了(終了通知は keepalive で送る)
+  // タブを閉じる/離れる: 最後に送った下書きを自動保存して終了(keepalive)。未送信の変更は、約64KBに収まる小さなブックのときだけ一緒に送る。
   useEffect(() => {
     if (!editing) return;
     const onPageHide = () => {
       const sid = sessionIdRef.current;
       if (!sid) return;
+      const baseVersion = baseVersionRef.current;
+      const data = dirtyTickRef.current > draftSentTickRef.current ? handleRef.current?.getSnapshot() : null;
+      if (data && baseVersion != null) {
+        const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+        if (blob.size <= DRAFT_KEEPALIVE_MAX_BYTES) {
+          void fetch('/api/work-slip-book/draft', {
+            method: 'PUT',
+            keepalive: true,
+            headers: { 'Content-Type': 'application/json', 'x-base-version': String(baseVersion), 'x-session-id': sid, 'x-end-session': '1' },
+            body: blob,
+          });
+          return;
+        }
+      }
       void fetch(SESSION_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: sessionBody('end', sid, { autosave: true }) });
     };
     window.addEventListener('pagehide', onPageHide);
@@ -325,6 +363,7 @@ export default function WorkSlipBookPage() {
 
   const restoreDraft = useCallback(async () => {
     if (!draft || busy || editing) return;
+    if (draft.baseVersion !== meta?.version && !window.confirm(`この下書きは、v${draft.baseVersion} から始まっています。現在は v${meta?.version ?? '?'} です。他の人の保存と競合するため、復元しても保存はできません(内容の確認と、Excelへの書き出し用)。復元しますか？`)) return;
     setBusy(true);
     try {
       const r = await fetch('/api/work-slip-book/draft?full=1', { cache: 'no-store' });
@@ -345,17 +384,37 @@ export default function WorkSlipBookPage() {
       lastActivityRef.current = Date.now();
       dirtyTickRef.current = 1;
       draftSentTickRef.current = 0;
+      firstUnsentAtRef.current = Date.now();
+      lastChangeAtRef.current = Date.now();
       handleRef.current = null;
       setSnapshot(j.draft.snapshot);
       setEditorKey((k) => k + 1);
       setEditing(true);
       setDirty(true);
       setDraft(null);
-      setMsg(j.draft.stale ? '下書きを復元しました。他の人が先に保存しているため、保存すると競合します(内容の確認用)。' : '下書きを復元しました。内容を確認して保存してください。');
+      setMsg(j.draft.stale ? `下書きを復元しました(v${j.draft.baseVersion} から始まっています、現在は v${meta?.version ?? '?'})。他の人が先に保存しているため、保存すると競合します。「下書きを別のブックとして保存」でExcelに残せます。` : '下書きを復元しました。内容を確認して保存してください。');
     } finally {
       setBusy(false);
     }
-  }, [draft, busy, editing]);
+  }, [draft, busy, editing, meta]);
+
+  // 保存できない編集内容を、サーバーのブックを変えずに Excel として受け取る
+  const downloadDraftAsBook = useCallback(async () => {
+    const data = handleRef.current?.getSnapshot();
+    if (!data) return;
+    const { blob, gzipped } = await gzipIfSupported(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    const r = await fetch('/api/work-slip-book/download', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(gzipped ? { 'X-Body-Encoding': 'gzip' } : {}) }, body: blob }).catch(() => null);
+    if (!r?.ok) {
+      setMsg('Excelへの保存に失敗しました。');
+      return;
+    }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'work-slip-book-draft.xlsx';
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
 
   const discardDraft = useCallback(async () => {
     if (!window.confirm('下書きを破棄します。よろしいですか？')) return;
@@ -464,7 +523,10 @@ export default function WorkSlipBookPage() {
             復元
           </button>
           {conflict ? (
-            <button type="button" className={btn} onClick={() => void load()}>最新を読み込む</button>
+            <>
+              <button type="button" className={btn} onClick={() => void downloadDraftAsBook()} data-testid="work-slip-book-download-draft">下書きを別のブックとして保存(ダウンロード)</button>
+              <button type="button" className={btn} onClick={() => void load()}>最新を読み込む</button>
+            </>
           ) : null}
         </div>
       </div>
@@ -472,7 +534,7 @@ export default function WorkSlipBookPage() {
       {draft && !editing ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-300 bg-sky-50 px-3 py-2 text-xs text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100" data-testid="work-slip-book-draft-banner">
               <span>
-                下書きがあります({new Date(draft.savedAt).toLocaleString('ja-JP')}保存)。{draft.stale ? '他の人が先に保存しているため、保存すると競合します(内容の確認用)。' : ''}
+                下書きがあります({new Date(draft.savedAt).toLocaleString('ja-JP')}保存、v{draft.baseVersion} から)。{draft.stale ? `現在は v${meta?.version ?? '?'} です。他の人が先に保存しているため、保存すると競合します(内容の確認用)。` : ''}
               </span>
           <button type="button" className={btn} disabled={busy} onClick={() => void restoreDraft()}>復元</button>
           <button type="button" className={btn} disabled={busy} onClick={() => void discardDraft()}>破棄</button>
