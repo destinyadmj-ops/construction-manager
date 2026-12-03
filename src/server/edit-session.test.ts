@@ -64,6 +64,21 @@ test('編集人数: 複数人を数え、期限切れは数えない(自己修�
   assert.equal(await s.coreCount(r, 'book', 100_000), 1);
 });
 
+test('保存の許可: 期限内の編集セッションを持つユーザーだけ', async () => {
+  const s = await import('../server/edit-session');
+  const r = new FakeRedis();
+  await s.coreStart(r, info('aaaaaaaa1', 'book', 'u1'), 1_000);
+  await s.coreStart(r, info('cccccccc3', 'schedule', 'u3'), 1_000);
+  assert.equal(await s.coreUserHasActive(r, 'book', 'u1', 2_000), true);
+  assert.equal(await s.coreUserHasActive(r, 'book', 'u2', 2_000), false);
+  // 別 scope の編集中では、ブックを保存できない
+  assert.equal(await s.coreUserHasActive(r, 'book', 'u3', 2_000), false);
+  // ハートビート切れ(90秒超)は無効
+  assert.equal(await s.coreUserHasActive(r, 'book', 'u1', 1_000 + 90_000 + 1), false);
+  await s.coreEnd(r, 'book', 'aaaaaaaa1');
+  assert.equal(await s.coreUserHasActive(r, 'book', 'u1', 2_000), false);
+});
+
 test('scope は独立して数える', async () => {
   const s = await import('../server/edit-session');
   const r = new FakeRedis();

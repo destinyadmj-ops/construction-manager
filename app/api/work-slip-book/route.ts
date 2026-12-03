@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { gunzipLimited } from '@/server/gzip-body';
+import { userHasActiveEditSession } from '@/server/edit-session';
 import { getCurrentMeta, readVersion, saveVersion, WorkSlipBookConflictError } from '@/server/work-slip-book';
 import { guardWorkSlipBook } from '@/server/work-slip-book-auth';
 import { deleteDraft } from '@/server/work-slip-book-draft';
@@ -33,6 +34,11 @@ export async function PUT(request: Request) {
   })().catch(() => null);
   const parsed = PutSchema.safeParse(body);
   if (!parsed.success) return Response.json({ ok: false, error: 'Invalid body' }, { status: 400 });
+
+  // 保存できるのは、編集を押して有効な編集セッションを持つユーザーだけ(画面の制御をサーバー側でも強制する)
+  const active = guard.user.id ? await userHasActiveEditSession('book', guard.user.id) : false;
+  if (active === null) return Response.json({ ok: false, error: '編集の状態を確認できません(Redis に接続できません)' }, { status: 503 });
+  if (!active) return Response.json({ ok: false, error: 'EDIT_SESSION_REQUIRED' }, { status: 403 });
 
   try {
     const meta = await saveVersion({

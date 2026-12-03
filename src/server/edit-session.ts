@@ -80,6 +80,11 @@ export async function coreListActive(r: EditRedis, scope: EditScope, nowMs: numb
   return list;
 }
 
+// そのユーザーが、有効な(期限内の)編集セッションを持っているか
+export async function coreUserHasActive(r: EditRedis, scope: EditScope, userId: string, nowMs: number): Promise<boolean> {
+  return (await coreListActive(r, scope, nowMs)).some((s) => s.userId === userId);
+}
+
 export async function startEditSession(info: EditSessionInfo): Promise<boolean> {
   return (await withRedis(async (redis) => {
     await coreStart(redis as unknown as EditRedis, info, Date.now());
@@ -98,6 +103,11 @@ export async function endEditSession(scope: EditScope, sessionId: string): Promi
 // Redis に接続できないときは 0 を返す(同期を止めない側に倒す)
 export async function countEditSessions(scope: EditScope): Promise<number> {
   return (await withRedis(async (redis) => coreCount(redis as unknown as EditRedis, scope, Date.now()))) ?? 0;
+}
+
+// Redis に接続できないときは null(呼び出し側で「確認できない」として扱う)
+export async function userHasActiveEditSession(scope: EditScope, userId: string): Promise<boolean | null> {
+  return await withRedis(async (redis) => coreUserHasActive(redis as unknown as EditRedis, scope, userId, Date.now()));
 }
 
 export async function reapExpiredEditSessions(scope: EditScope): Promise<EditSessionInfo[]> {

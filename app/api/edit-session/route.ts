@@ -2,12 +2,9 @@ import { z } from 'zod';
 import { cookies } from 'next/headers';
 import { requireScheduleEditor } from '@/server/auth/schedule-edit';
 import { prisma } from '@/server/db/prisma';
-import { autosaveForSession } from '@/server/work-slip-book-draft';
-import { reflectBookToLedgerInBackground } from '@/server/work-slip-book-reflect';
-import { countEditSessions, endEditSession, heartbeatEditSession, readEditHold, startEditSession } from '@/server/edit-session';
-import { reapAndAutosave } from '@/server/edit-session-reap';
-import { kickSharedSync } from '@/server/shared-sync-kick';
-import { isEditScope, syncScopeOfEditScope, type EditScope } from '@/shared/edit-session';
+import { countEditSessions, heartbeatEditSession, readEditHold, startEditSession } from '@/server/edit-session';
+import { endAndAutosave, reapAndAutosave } from '@/server/edit-session-reap';
+import { isEditScope, type EditScope } from '@/shared/edit-session';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -71,19 +68,6 @@ export async function POST(request: Request) {
     return Response.json({ ok: true, alive, count: await countEditSessions(scope) }, { headers: noStore });
   }
 
-  const ended = await endEditSession(scope, sessionId);
-  let autosaved: string | null = null;
-  if (ended && autosave && scope === 'book') {
-    try {
-      const result = await autosaveForSession(ended);
-      autosaved = result.status;
-      if (result.status === 'saved') reflectBookToLedgerInBackground();
-    } catch (error) {
-      console.error(`[edit-session] autosave on end failed: ${error instanceof Error ? error.message : String(error)}`);
-      autosaved = 'failed';
-    }
-  }
-  const count = await countEditSessions(scope);
-  if (count === 0) await kickSharedSync(syncScopeOfEditScope(scope), 'edit-ended');
+  const { count, autosaved } = await endAndAutosave(scope, sessionId, autosave === true);
   return Response.json({ ok: true, count, autosaved }, { headers: noStore });
 }

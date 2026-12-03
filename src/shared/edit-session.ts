@@ -7,8 +7,11 @@ export const EDIT_HEARTBEAT_MS = 30_000;
 export const EDIT_SESSION_TTL_MS = 90_000;
 // 操作が無いまま続いたら自動保存して編集を終了する。
 export const EDIT_IDLE_AUTOSAVE_MS = 30 * 60_000;
-// 下書き(サーバーへの一時保存)の間隔。変更があるときだけ送る。
-export const DRAFT_INTERVAL_MS = 30_000;
+// 下書き(サーバーへの一時保存)は、変更が止まって数秒後にまとめて送る。連続編集中でも最長この間隔で送る。変更があるときだけ送る。
+export const DRAFT_DEBOUNCE_MS = 3_000;
+export const DRAFT_MAX_WAIT_MS = 12_000;
+// タブを閉じる直前の keepalive 送信は、ブラウザの上限(約64KB)に収まるときだけ試す。
+export const DRAFT_KEEPALIVE_MAX_BYTES = 60_000;
 // 同期の一時停止がこれを超えたら警告する。
 export const EDIT_HOLD_WARN_MS = 2 * 60 * 60_000;
 

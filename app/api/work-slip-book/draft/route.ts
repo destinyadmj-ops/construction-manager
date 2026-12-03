@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
 import { gunzipLimited } from '@/server/gzip-body';
+import { endAndAutosave } from '@/server/edit-session-reap';
 import { guardWorkSlipBook } from '@/server/work-slip-book-auth';
 import { DRAFT_MAX_BYTES, deleteDraft, readDraft, saveDraft } from '@/server/work-slip-book-draft';
 import { getCurrentMeta } from '@/server/work-slip-book';
@@ -10,7 +11,7 @@ export const dynamic = 'force-dynamic';
 
 const noStore = { 'Cache-Control': 'no-store' };
 
-// 編集中の下書き(ユーザーごとに最新1件)。クライアントが約30秒ごとに gzip で送る。
+// 編集中の下書き(ユーザーごとに最新1件)。クライアントが変更後の数秒後(連続編集中は最長数十秒ごと)に gzip で送る。
 export async function PUT(request: Request) {
   const guard = await guardWorkSlipBook(request);
   if (guard.response) return guard.response;
@@ -35,6 +36,11 @@ export async function PUT(request: Request) {
 
   const meta = await saveDraft({ userId: guard.user.id, userName: guard.user.name, baseVersion, sessionId, gzipBytes });
   if (!meta) return Response.json({ ok: false, error: '下書きの保存先(Redis)に接続できません' }, { status: 503 });
+  // タブを閉じる直前の keepalive 送信: 下書きを入れた直後に同じリクエストで終了・自動保存する(別リクエストだと順序が保てないため)
+  if (request.headers.get('x-end-session') === '1' && sessionId) {
+    const { autosaved } = await endAndAutosave('book', sessionId, true);
+    return Response.json({ ok: true, savedAt: meta.savedAt, autosaved }, { headers: noStore });
+  }
   return Response.json({ ok: true, savedAt: meta.savedAt }, { headers: noStore });
 }
 
