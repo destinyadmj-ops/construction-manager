@@ -34,9 +34,10 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnl
   const bookRef = useRef<{ setEditable: (editable: boolean) => unknown } | null>(null);
   const [api, setApi] = useState<UniverApi | null>(null);
 
+  // Univer 生成直後は権限が上書きされるため、api(生成完了)確定後にも再適用する
   useEffect(() => {
     bookRef.current?.setEditable(!readOnly);
-  }, [readOnly]);
+  }, [readOnly, api]);
 
   useEffect(() => {
     const container = containerRef.current;
