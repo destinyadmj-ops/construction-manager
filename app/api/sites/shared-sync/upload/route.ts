@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { requireScheduleEditor } from '@/server/auth/schedule-edit';
+import { gunzipLimited } from '@/server/gzip-body';
 import { kickSharedSync } from '@/server/shared-sync-kick';
 import { countRateLimitHit, readRateLimitCount } from '@/server/rate-limit';
 import { readUploadMeta, recordAgentContact, saveUpload, sha256Hex } from '@/server/shared-upload';
@@ -118,8 +119,18 @@ export async function POST(request: Request) {
   if (!auth.ok) return auth.response;
 
   const limit = maxBytes();
-  const body = await readBodyLimited(request, limit);
-  if (body === 'too-large') return json({ ok: false, error: `ファイルが大きすぎます(上限 ${Math.floor(limit / 1024 / 1024)}MB)` }, 413);
+  const received = await readBodyLimited(request, limit);
+  if (received === 'too-large') return json({ ok: false, error: `ファイルが大きすぎます(上限 ${Math.floor(limit / 1024 / 1024)}MB)` }, 413);
+
+  // 前段プロキシの約1MB上限を避けるため、送信ツールは大きい原本を gzip で送る(x-sha256 と上限は展開後の原本に対して検証する)
+  let body: Uint8Array = received;
+  if ((request.headers.get('x-body-encoding') ?? '').trim().toLowerCase() === 'gzip') {
+    try {
+      body = new Uint8Array(gunzipLimited(Buffer.from(received)));
+    } catch {
+      return json({ ok: false, error: '圧縮データを展開できません(送信が壊れた可能性)' }, 400);
+    }
+  }
 
   let fileName = '';
   try {

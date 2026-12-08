@@ -134,6 +134,16 @@ function Get-Sha256Hex([byte[]]$bytes) {
   try { return (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha.Dispose() }
 }
 
+# Files over this size are gzipped before sending: the reverse proxy in front of the server rejects bodies of about 1MB or more (HTTP 413).
+$GzipOverBytes = 800000
+
+function ConvertTo-GzipBytes([byte[]]$bytes) {
+  $ms = New-Object System.IO.MemoryStream
+  $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionLevel]::Optimal)
+  try { $gz.Write($bytes, 0, $bytes.Length) } finally { $gz.Dispose() }
+  return ,$ms.ToArray()
+}
+
 function Invoke-Once {
   $cfg = Read-Config
   if (-not $ServerUrl) { $ServerUrl = if ($env:SHARED_SYNC_SERVER_URL) { $env:SHARED_SYNC_SERVER_URL } elseif ($cfg) { [string]$cfg.serverUrl } }
@@ -178,9 +188,14 @@ function Invoke-Once {
       'x-source-mtime' = [string]$mtimeMs
       'x-sha256' = $sha
     }
+    $sendBytes = $bytes
+    if ($bytes.Length -gt $GzipOverBytes) {
+      $sendBytes = ConvertTo-GzipBytes $bytes
+      $postHeaders['x-body-encoding'] = 'gzip'
+    }
     try {
-      $res = Invoke-WithRetry { Invoke-Api 'POST' $endpoint $postHeaders $bytes } 'upload'
-      Write-Log ('sent: {0} ({1} bytes) changed={2}' -f $file.Name, $bytes.Length, $res.changed)
+      $res = Invoke-WithRetry { Invoke-Api 'POST' $endpoint $postHeaders $sendBytes } 'upload'
+      Write-Log ('sent: {0} ({1} bytes, wire {2} bytes) changed={3}' -f $file.Name, $bytes.Length, $sendBytes.Length, $res.changed)
     } catch {
       if ($target.Label -eq 'work-table') { throw }
       $exit = 1
