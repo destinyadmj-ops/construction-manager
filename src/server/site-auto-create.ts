@@ -3,6 +3,7 @@ import { Prisma } from '@/generated/prisma';
 import { classifySiteName, expandSiteNameParts } from '@/shared/site-name-class';
 import { normalizeSiteLookupKey } from '@/shared/site-lookup';
 import { confirmCandidates } from '@/server/create-confirm';
+import { readSiteAliases } from '@/server/site-alias';
 
 // 作業表☆に出てくる現場名のうち「現場として確実」なものだけ、現場台帳(Site)へ名前だけで自動作成する。
 // 既定は有効(ユーザー指示 2026-11-27)。SHARED_SYNC_AUTO_CREATE_SITES=0|false|off で止められる。迷う名前(要確認)・現場ではない語は作らない。
@@ -21,6 +22,10 @@ export function isSiteAutoCreateEnabled(env: Record<string, string | undefined> 
 
 function logKey(kind: Kind) {
   return `site-auto-create:log:${kind.toLowerCase()}`;
+}
+
+export function siteAutoCreateLogKey(kind: Kind) {
+  return logKey(kind);
 }
 
 // 表記ゆれ(全角半角・大小・空白・読み仮名括弧)を同じ名前として束ねるキー
@@ -90,6 +95,8 @@ export async function ensureAutoCreatedSites(input: {
   if (!isSiteAutoCreateEnabled()) return { created: 0, review: [], pending: 0 };
   // 会社名が違っても同じ名前の現場が既にあれば作らない(同名の重複を作らない)
   const existingKeys = new Set((await prisma.site.findMany({ where: { kind: input.kind }, select: { name: true } })).map((site) => siteAutoCreateKey(site.name)));
+  // 統合で消えた現場の旧名も「既にある名前」として扱い、旧名の現場を作り直さない
+  for (const alias of await readSiteAliases(input.kind)) existingKeys.add(siteAutoCreateKey(alias.name));
   const plan = planAutoCreateSites({ names: input.names, hasMatch: (name) => existingKeys.has(siteAutoCreateKey(name)) });
   let toCreate = plan.toCreate;
   let pending = 0;

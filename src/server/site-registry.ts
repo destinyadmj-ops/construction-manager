@@ -1,4 +1,5 @@
 import { prisma } from '@/server/db/prisma';
+import { readSiteAliases } from '@/server/site-alias';
 import { normalizeSiteLookupKey, normalizeTextStrippingReadingParens } from '@/shared/site-lookup';
 
 export type RegistrySiteKind = 'NORMAL' | 'DAILY';
@@ -7,6 +8,8 @@ type SiteCandidate = {
   id: string;
   name: string;
   companyName: string | null;
+  // 統合済みの旧名で照合する場合の名前(name は代表の現場の名前のまま)
+  matchName?: string;
 };
 
 type PartnerCandidate = {
@@ -53,6 +56,17 @@ async function listSiteCandidates(kind: RegistrySiteKind, excludeId?: string): P
     if (batch.length < 1000) break;
     cursor = batch[batch.length - 1]?.id ?? null;
     if (!cursor) break;
+  }
+
+  // 統合で消えた現場の旧名は、代表の現場の別名として照合する(旧名の現場を作り直さないため)
+  const aliases = await readSiteAliases(kind);
+  if (aliases.length > 0) {
+    const byId = new Map(items.map((item) => [item.id, item]));
+    for (const alias of aliases) {
+      const representative = byId.get(alias.representativeId);
+      if (!representative) continue;
+      items.push({ id: representative.id, name: representative.name, companyName: alias.companyName, matchName: alias.name });
+    }
   }
 
   return items;
@@ -118,7 +132,7 @@ export async function findMatchingSite(input: {
   if (!nameKey) return { site: null, matchType: null };
 
   const candidates = (await listSiteCandidates(input.kind, input.excludeId)).filter(
-    (site) => normalizeSiteRegistryKey(site.name) === nameKey,
+    (site) => normalizeSiteRegistryKey(site.matchName ?? site.name) === nameKey,
   );
   return pickSiteMatch(candidates, input.companyName);
 }
@@ -127,7 +141,7 @@ export async function findMatchingSite(input: {
 export async function createSiteMatcher(kind: RegistrySiteKind): Promise<(input: { companyName?: string | null; name: string }) => SiteMatch> {
   const byNameKey = new Map<string, SiteCandidate[]>();
   for (const site of await listSiteCandidates(kind)) {
-    const key = normalizeSiteRegistryKey(site.name);
+    const key = normalizeSiteRegistryKey(site.matchName ?? site.name);
     const list = byNameKey.get(key);
     if (list) list.push(site);
     else byNameKey.set(key, [site]);
