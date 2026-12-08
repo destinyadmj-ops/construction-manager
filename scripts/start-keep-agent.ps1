@@ -18,8 +18,12 @@ if (-not $PSBoundParameters.ContainsKey('Port')) {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $launcherScript = Join-Path $PSScriptRoot 'start-keep-bg.ps1'
-$mutexName = "Local\MasterHubStartKeepAgent-$Port"
-$mutex = New-Object System.Threading.Mutex($false, $mutexName)
+# Global\ so a second agent is refused even from another logon session (Local\ is per session).
+try {
+  $mutex = New-Object System.Threading.Mutex($false, "Global\MasterHubStartKeepAgent-$Port")
+} catch {
+  $mutex = New-Object System.Threading.Mutex($false, "Local\MasterHubStartKeepAgent-$Port")
+}
 $hasMutex = $false
 
 if (-not (Test-Path $launcherScript)) {

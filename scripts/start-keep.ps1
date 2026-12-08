@@ -280,27 +280,41 @@ function Stop-RunningStartProcess {
   }
 }
 
-function Invoke-Build {
-  Write-LogLine 'BUILD npm run build'
-  & npm.cmd run build 2>&1 | ForEach-Object {
-    $_ | Out-File -FilePath $LogFile -Append -Encoding utf8
-    $_
+# Runs npm.cmd and appends its output to the log. Native stderr (e.g. prisma's "Loaded Prisma config")
+# must not become a terminating error under $ErrorActionPreference='Stop' (2>&1 turns it into ErrorRecord),
+# so only the exit code decides success. Returns the exit code only (no pipeline output).
+function Invoke-NpmLogged {
+  param([string[]]$NpmArgs)
+
+  $prevPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & npm.cmd @NpmArgs 2>&1 | ForEach-Object {
+      $line = [string]$_
+      $line | Out-File -FilePath $LogFile -Append -Encoding utf8
+      Write-Host $line
+    }
+    $exitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevPreference
   }
 
-  if ($LASTEXITCODE -eq 0) {
+  return [int]$exitCode
+}
+
+function Invoke-Build {
+  Write-LogLine 'BUILD npm run build'
+  $exitCode = Invoke-NpmLogged @('run', 'build')
+
+  if ($exitCode -eq 0) {
     Save-BuildState
   }
 
-  return $LASTEXITCODE
+  return $exitCode
 }
 
 function Invoke-StartCommand {
-  & npm.cmd run start -- -H 127.0.0.1 -p $Port 2>&1 | ForEach-Object {
-    $_ | Out-File -FilePath $LogFile -Append -Encoding utf8
-    $_
-  }
-
-  return $LASTEXITCODE
+  return (Invoke-NpmLogged @('run', 'start', '--', '-H', '127.0.0.1', '-p', [string]$Port))
 }
 
 $lastHealthy = $null
