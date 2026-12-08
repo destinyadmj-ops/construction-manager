@@ -64,7 +64,14 @@ if (Test-Path $healthScript) {
 
 $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$devKeep`" -LogFile `"$LogFile`" -Port $Port -HealthPath `"$HealthPath`""
 
-$proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WorkingDirectory $repoRoot -WindowStyle Hidden -PassThru
+# CreateNoWindow + UseShellExecute=false: no console is created at all (Start-Process -WindowStyle Hidden still flashes one).
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = 'powershell.exe'
+$psi.Arguments = $argLine
+$psi.WorkingDirectory = $repoRoot
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$proc = [System.Diagnostics.Process]::Start($psi)
 
 Start-Sleep -Milliseconds 600
 if ($proc.HasExited) {

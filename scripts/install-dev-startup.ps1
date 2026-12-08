@@ -6,9 +6,13 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $cmdPath = Join-Path $repoRoot 'run-dev-keep-agent.cmd'
+$launcherPath = Join-Path $PSScriptRoot 'hidden-launch.vbs'
 
 if (-not (Test-Path $cmdPath)) {
   throw "run-dev-keep-agent.cmd not found: $cmdPath"
+}
+if (-not (Test-Path $launcherPath)) {
+  throw "hidden-launch.vbs not found: $launcherPath"
 }
 
 $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
@@ -31,11 +35,11 @@ $shortcutPath = Join-Path $startupDir $ShortcutName
 $wsh = New-Object -ComObject WScript.Shell
 $shortcut = $wsh.CreateShortcut($shortcutPath)
 
-# Use cmd.exe so .cmd runs reliably, and keep working directory in repo root.
-$shortcut.TargetPath = "$env:WINDIR\System32\cmd.exe"
-$shortcut.Arguments = "/c """"$cmdPath"""""
+# wscript + hidden-launch.vbs runs the .cmd with no window; keep the working directory in repo root.
+$shortcut.TargetPath = "$env:WINDIR\System32\wscript.exe"
+$shortcut.Arguments = "//B //Nologo `"$launcherPath`" `"$cmdPath`""
 $shortcut.WorkingDirectory = $repoRoot
-$shortcut.WindowStyle = 1
+$shortcut.WindowStyle = 7
 $shortcut.Description = 'Auto-start Master Hub dev server supervisor agent on logon'
 $shortcut.Save()
 

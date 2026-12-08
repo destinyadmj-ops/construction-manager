@@ -1,10 +1,11 @@
 <#
   MASTER HUB: install the work-table sender on the COMPANY PC (Windows PowerShell 5.1, ASCII only)
 
-  - Copies shared-sync-agent.ps1 to %LOCALAPPDATA%\MasterHubAgent (stable place, independent of the repo).
+  - Copies shared-sync-agent.ps1 and hidden-launch.vbs to %LOCALAPPDATA%\MasterHubAgent (stable place, independent of the repo).
   - Stores the upload token DPAPI-protected (only this Windows user on this PC can read it).
     The token is typed here (hidden prompt). Do not paste it into chats or commit it.
   - Registers a Scheduled Task for the CURRENT user: at logon + every 5 minutes. No admin rights needed.
+    The task runs through wscript.exe + hidden-launch.vbs so no console window (and no focus steal) ever appears.
   - -Uninstall removes the task (keeps the config folder unless -RemoveFiles is given).
 
   Example:
@@ -45,10 +46,14 @@ if ($IntervalMinutes -lt 1 -or $IntervalMinutes -gt 60) { throw 'IntervalMinutes
 
 $agentSource = Join-Path $PSScriptRoot 'shared-sync-agent.ps1'
 if (-not (Test-Path -LiteralPath $agentSource)) { throw "shared-sync-agent.ps1 not found next to this script: $agentSource" }
+$launcherSource = Join-Path $PSScriptRoot 'hidden-launch.vbs'
+if (-not (Test-Path -LiteralPath $launcherSource)) { throw "hidden-launch.vbs not found next to this script: $launcherSource" }
 
 if (-not (Test-Path -LiteralPath $ConfigDir)) { New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null }
 $agentPath = Join-Path $ConfigDir 'shared-sync-agent.ps1'
 Copy-Item -LiteralPath $agentSource -Destination $agentPath -Force
+$launcherPath = Join-Path $ConfigDir 'hidden-launch.vbs'
+Copy-Item -LiteralPath $launcherSource -Destination $launcherPath -Force
 
 # token: hidden prompt -> DPAPI (current user only)
 $tokenPath = Join-Path $ConfigDir 'token.dat'
@@ -72,8 +77,10 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 # Scheduled Task: at logon + every N minutes (catches up after the PC was off: StartWhenAvailable)
 $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$arg = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Once' -f $agentPath
-$action = New-ScheduledTaskAction -Execute $psExe -Argument $arg
+# wscript runs hidden-launch.vbs (Run(cmd, 0, True)): no console is ever created, the exit code is passed through.
+$wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+$arg = '//B //Nologo "{0}" "{1}" -NoProfile -ExecutionPolicy Bypass -File "{2}" -Once' -f $launcherPath, $psExe, $agentPath
+$action = New-ScheduledTaskAction -Execute $wscriptExe -Argument $arg
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $triggers = @(
   (New-ScheduledTaskTrigger -AtLogOn -User $user),

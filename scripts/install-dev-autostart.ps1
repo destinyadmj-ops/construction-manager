@@ -10,31 +10,33 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $cmdPath = Join-Path $repoRoot 'run-dev-keep-agent.cmd'
+$launcherPath = Join-Path $PSScriptRoot 'hidden-launch.vbs'
+$wscriptExe = Join-Path $env:WINDIR 'System32\wscript.exe'
 
 if (-not (Test-Path $cmdPath)) {
   throw "run-dev-keep-agent.cmd not found: $cmdPath"
+}
+if (-not (Test-Path $launcherPath)) {
+  throw "hidden-launch.vbs not found: $launcherPath"
 }
 
 Write-Host "Installing Scheduled Task..."
 Write-Host "- LogonTask : $TaskName"
 Write-Host "- MonitorTask: $MonitorTaskName"
-Write-Host "- Execute   : $cmdPath"
+Write-Host "- Execute   : wscript.exe + hidden-launch.vbs -> $cmdPath (no window)"
 Write-Host "- Delay     : ${DelaySeconds}s (after logon)"
 Write-Host "- Monitor   : every $MonitorIntervalMinutes minute(s)"
 
+# wscript + hidden-launch.vbs runs the .cmd with no console window (no focus steal) and passes its exit code through.
 function New-TaskAction {
-  param(
-    [int]$StartDelaySeconds = 0
-  )
+  $taskArgs = '//B //Nologo "{0}" "{1}"' -f $launcherPath, $cmdPath
+  return New-ScheduledTaskAction -Execute $wscriptExe -Argument $taskArgs -WorkingDirectory $repoRoot
+}
 
-  if ($StartDelaySeconds -gt 0) {
-    $cmdEscaped = $cmdPath.Replace("'", "''")
-    $psCommand = "Start-Sleep -Seconds $StartDelaySeconds; & '$cmdEscaped'"
-    $psArgs = "-NoProfile -ExecutionPolicy Bypass -Command `"$psCommand`""
-    return New-ScheduledTaskAction -Execute "powershell.exe" -Argument $psArgs
-  }
-
-  return New-ScheduledTaskAction -Execute $cmdPath
+function New-LogonTaskTrigger {
+  $trigger = New-ScheduledTaskTrigger -AtLogOn
+  if ($DelaySeconds -gt 0) { $trigger.Delay = "PT${DelaySeconds}S" }
+  return $trigger
 }
 
 function New-MonitorTaskTrigger {
@@ -42,8 +44,8 @@ function New-MonitorTaskTrigger {
 }
 
 function Install-WithScheduledTasksModule {
-  $logonAction = New-TaskAction -StartDelaySeconds $DelaySeconds
-  $logonTrigger = New-ScheduledTaskTrigger -AtLogOn
+  $logonAction = New-TaskAction
+  $logonTrigger = New-LogonTaskTrigger
   $monitorAction = New-TaskAction
   $monitorTrigger = New-MonitorTaskTrigger
   $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
@@ -54,7 +56,11 @@ function Install-WithScheduledTasksModule {
 }
 
 function Install-WithSchtasks {
-  $taskCommand = "cmd.exe /c `"`"$cmdPath`"`""
+  # /TR is limited to 261 characters
+  $taskCommand = 'wscript.exe //B //Nologo \"{0}\" \"{1}\"' -f $launcherPath, $cmdPath
+  if ($taskCommand.Length -gt 261) {
+    throw "schtasks /TR would exceed 261 characters ($($taskCommand.Length)). Move the repository to a shorter path."
+  }
 
   $logonArgs = @(
     '/Create'

@@ -288,9 +288,6 @@
 				"cwd": "${workspaceFolder}"
 			},
 			"problemMatcher": [],
-			"runOptions": {
-				"runOn": "folderOpen"
-			},
 			"presentation": {
 				"reveal": "never",
 				"panel": "shared"

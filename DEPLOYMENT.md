@@ -340,7 +340,7 @@ flowchart LR
 
 前提: Windows PowerShell 5.1(標準)。管理者権限は不要。原本のある共有フォルダを、そのPCのログオンユーザーが読めること。
 
-1. リポジトリ(または `scripts/shared-sync-agent.ps1` と `scripts/install-shared-sync-agent.ps1` の2ファイル)を会社PCへコピーする。
+1. リポジトリ(または `scripts/shared-sync-agent.ps1`・`scripts/install-shared-sync-agent.ps1`・`scripts/hidden-launch.vbs` の3ファイル。タスクは `wscript.exe` 経由で窓なし実行される)を会社PCへコピーする。
 2. 次を実行する(`-SourceDir` は既定の `\\192.168.0.210\guest\共有フォルダ` と違うときだけ指定):
    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-shared-sync-agent.ps1 -ServerUrl https://<本番のURL>`
 3. トークンの入力を求められたら、画面に出ない入力欄へ直接貼る(DPAPI で暗号化して `%LOCALAPPDATA%\MasterHubAgent\token.dat` に保存。そのPCのそのユーザーだけが復号できる)。
