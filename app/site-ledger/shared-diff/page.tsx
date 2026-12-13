@@ -81,7 +81,7 @@ function SimilarGroups({ groups }: { groups: SharedSyncDiffReport['similarGroups
   const label = { ledger: '台帳', original: '原本のみ', both: '台帳+原本' } as const;
   return (
     <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
-      <summary className="cursor-pointer font-semibold">類似名の統合候補({groups.length}組・表示のみで統合はしません)</summary>
+      <summary className="cursor-pointer font-semibold">名前の先頭が同じ組({groups.length}組・要注意: 別の現場の可能性が高く、ここからは統合できません)</summary>
       <div className="mt-1 max-h-96 space-y-2 overflow-y-auto">
         {groups.map((g) => (
           <div key={g.anchor}>
@@ -107,6 +107,9 @@ function SiteNameSection({ names, autoCreated, similarGroups }: { names: SharedS
       <NameList title="自動作成の候補(確実)" items={names.certain} />
       <NameList title="要確認(作成しない)" items={names.uncertain} />
       <NameList title="現場ではない語(作成しない)" items={names.nonSite} />
+      <div>
+        同じ現場の表記ゆれの統合候補は <Link href="/site-ledger/site-merge" className="text-sky-700 underline dark:text-sky-300">現場の統合画面</Link> で確認・承認します(承認したものだけ統合・取り消し可)。
+      </div>
       <SimilarGroups groups={similarGroups} />
       {autoCreated.length > 0 ? (
         <details className="rounded-md border border-zinc-300 p-2 dark:border-zinc-700">
