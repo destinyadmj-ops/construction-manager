@@ -446,6 +446,27 @@ export default function WorkSlipBookPage() {
 
   const confirmDiscard = () => !dirty || window.confirm('未保存の変更があります。破棄して続けますか？');
 
+  const importExcelFile = async (f: File) => {
+    if (!confirmDiscard()) return;
+    if (meta && !window.confirm('現在のブックの、セルの内容をこのExcelの内容に更新します。列幅・書式などの設定は維持されます（履歴に残ります）。行・列が挿入/削除されている場合、内容は位置どおりに入るためずれます。よろしいですか？')) return;
+    const { blob, gzipped } = await gzipIfSupported(f);
+    const fd = new FormData();
+    fd.append('file', blob, f.name);
+    if (gzipped) fd.append('encoding', 'gzip');
+    void post('/api/work-slip-book/import', { method: 'POST', body: fd }, 'Excelで置き換えました。');
+  };
+
+  // 共通のファイル選択ダイアログが共有フォルダ等で固まる環境向けに、ドロップでも取り込めるようにする
+  const canImportFile = !busy && (editing || sharedMissing || !snapshot);
+  const onDropFile = (e: React.DragEvent) => {
+    const f = e.dataTransfer.files?.[0];
+    if (!f) return;
+    e.preventDefault();
+    if (!/\.xlsx?$/i.test(f.name)) { setMsg('Excel(.xls / .xlsx)ファイルをドロップしてください。'); return; }
+    if (!canImportFile) { setMsg('取り込むには、先に「編集」を押してください。'); return; }
+    void importExcelFile(f);
+  };
+
   if (loaded && !hasScheduleEditPermission) {
     return (
       <main className="mx-auto max-w-screen-md px-4 py-10 text-sm" data-testid="work-slip-book-denied">
@@ -458,7 +479,11 @@ export default function WorkSlipBookPage() {
   }
 
   return (
-    <main className="flex h-[calc(100dvh-4rem)] w-full flex-col gap-1 px-1 py-1">
+    <main
+      className="flex h-[calc(100dvh-4rem)] w-full flex-col gap-1 px-1 py-1"
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
+      onDrop={onDropFile}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <Link href="/site-ledger" className="text-xs text-sky-600 underline">← 現場台帳</Link>
         <h1 className="text-sm font-semibold">作業伝票ブック（第32期・全体）</h1>
@@ -482,16 +507,10 @@ export default function WorkSlipBookPage() {
             type="file"
             accept=".xlsx,.xls"
             className="hidden"
-            onChange={async (e) => {
+            onChange={(e) => {
               const f = e.currentTarget.files?.[0];
               e.currentTarget.value = '';
-              if (!f || !confirmDiscard()) return;
-              if (meta && !window.confirm('現在のブックの、セルの内容をこのExcelの内容に更新します。列幅・書式などの設定は維持されます（履歴に残ります）。行・列が挿入/削除されている場合、内容は位置どおりに入るためずれます。よろしいですか？')) return;
-              const { blob, gzipped } = await gzipIfSupported(f);
-              const fd = new FormData();
-              fd.append('file', blob, f.name);
-              if (gzipped) fd.append('encoding', 'gzip');
-              void post('/api/work-slip-book/import', { method: 'POST', body: fd }, 'Excelで置き換えました。');
+              if (f) void importExcelFile(f);
             }}
           />
           <button type="button" className={btn} disabled={busy || !editing} onClick={() => fileRef.current?.click()}>Excelで置き換え</button>
@@ -542,7 +561,7 @@ export default function WorkSlipBookPage() {
       ) : null}
       {sharedMissing ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" data-testid="work-slip-book-shared-missing">
-          <span>このPCから共有フォルダ（\\192.168.0.210\guest\共有フォルダ）の「第32期作業伝票」を直接選んで作成できます。</span>
+          <span>このPCから共有フォルダ（\\192.168.0.210\guest\共有フォルダ）の「第32期作業伝票」を直接選んで作成できます。選択画面が固まる場合は、Excelファイルをこの画面へドラッグ&ドロップしてください。</span>
           <button type="button" className={btn} disabled={busy} onClick={() => fileRef.current?.click()}>
             このPCのExcelを選んで作成
           </button>

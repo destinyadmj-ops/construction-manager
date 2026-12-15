@@ -293,6 +293,7 @@ pm run test:unit を追加(node:test、合成ブックのみ・実データ非�
 - (M7→ユーザー) 2026-12-08 送信ツール再インストール済み(DESKTOP-D17V10I・既存トークン維持・2分間隔・serverUrl=https://masterhubapp.org)。【不具合・原因】作業伝票(第32期 .xls 1,460,224 bytes)の送信が HTTP 413(作業表☆ 250,774 bytes は成功)。アプリ側上限は25MBなので、本番手前のリバースプロキシ(Synology/Nginx 等)のボディ上限が既定1MBのままと推定(DEPLOYMENT.md 337行)。対処=プロキシの client_max_body_size を30m以上へ(リポジトリ外の本番インフラ設定・M7 は未着手)。解消後は2分以内に自動送信→ledger の30分tickで反映、基準作成のため本番ブックで一度「共有フォルダから取込」(本番は共有フォルダ不可なら「このPCのExcelを選ぶ」)を実行。
 - (M7→ユーザー) 2026-12-08 413の発生層を実測で特定: 認証なし擬似データを https://masterhubapp.org/api/sites/shared-sync/upload へ送ると 900KB=401(アプリ到達)・1.1MB以上=413(本文空)→ アプリ(上限25MB)より手前、約1MBで切れるオリジン側プロキシ(nginx既定の client_max_body_size 1m と一致。Cloudflare 自体の上限は100MBで該当しない)。M7 は VPS の SSH 鍵(GitHub Secrets のみ)を持たず変更不可→ユーザーが VPS のプロキシへ client_max_body_size 64m を設定して reload。Next 側に middleware/proxy は無く別途の上限なし。
 - (A→全) 2026-12-15 413 解消を実機確認: 7271744(gzip 送信+route 展開)は本番デプロイ済み。会社PC(DESKTOP-D17V10I)の配置済み送信ツール(%LOCALAPPDATA%\MasterHubAgent\shared-sync-agent.ps1, 旧版は .bak)を gzip 対応版へ差し替え → 16:11 に `sent: 第32期作業伝票…xls (1467904 bytes, wire 381364 bytes) changed=True`。残: 本番ブックで一度「共有フォルダから取込」(基準作成)。恒久策のプロキシ client_max_body_size 引き上げは任意。
+- (A) 2026-12-15 作業伝票ブックの「このPCのExcelを選んで作成」で Electron が「応答なし」になる件: 固まるのは Web 側ではなく Windows 共通のファイル選択ダイアログ(Electron は UI スレッドで開くため全体が固まる。ネットワーク場所/共有フォルダ(192.168.0.210)や最近使った項目の読み込み待ちが疑い・要確認)。対策として app/site-ledger/work-slip-book/page.tsx にドラッグ&ドロップ取り込みを追加(未commit・lint/typecheck は端末不調で未実行。M7 は同ファイルを触る前に確認)。
 
 ## 同期メモ
 - production 反映フロー: save → sync → main → deploy（/memories/editing.md 準拠）。
