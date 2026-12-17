@@ -60,15 +60,8 @@ test('作業伝票ブック: 開いた時に当月(日本時間)の作業伝票�
   await page.route('**/api/work-slip-book', (route) => route.fulfill({ json: { ok: true, meta, snapshot: book } }));
   await page.goto('/site-ledger/work-slip-book');
   await expect(page.getByTestId('work-slip-book-editor').locator('canvas').first()).toBeVisible({ timeout: 30_000 });
-  const activeClass = (name: string) =>
-    page.evaluate((n) => {
-      const el = Array.from(document.querySelectorAll('*')).find((e) => e.children.length === 0 && e.textContent?.trim() === n);
-      let cur: Element | null = el ?? null;
-      for (let i = 0; cur && i < 4; i += 1, cur = cur.parentElement) if (/active/i.test(cur.className.toString())) return true;
-      return false;
-    }, name);
-  await expect.poll(() => activeClass(tab(0)), { timeout: 15_000 }).toBe(true);
-  expect(await activeClass(tab(-1))).toBe(false);
+  await expect(page.getByRole('tab', { name: tab(0) })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+  await expect(page.getByRole('tab', { name: tab(-1) })).toHaveAttribute('aria-selected', 'false');
 });
 
 test('作業伝票ブック: 編集権限が無い人は入室できない', async ({ page }) => {

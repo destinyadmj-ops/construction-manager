@@ -52,12 +52,33 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnl
     bookRef.current = book;
     book.setEditable(!readOnlyRef.current);
     // 開いた時は、今月(日本時間)の「作業伝票YYYY年M月」タブを選ぶ。無ければ従来どおり。
-    try {
-      const names = snapshot.sheetOrder.map((id) => (snapshot.sheets[id] as { name?: unknown } | undefined)?.name).filter((n): n is string => typeof n === 'string');
-      const monthTab = currentMonthTabName(names);
-      if (monthTab) book.getSheetByName(monthTab)?.activate();
-    } catch {
-      // タブ選択に失敗しても閲覧・編集には影響しない
+    // 生成直後の選択は描画初期化で先頭タブに戻されるため、描画完了(Rendered)後に選ぶ。
+    const activateMonthTab = () => {
+      try {
+        const names = snapshot.sheetOrder.map((id) => (snapshot.sheets[id] as { name?: unknown } | undefined)?.name).filter((n): n is string => typeof n === 'string');
+        const monthTab = currentMonthTabName(names);
+        if (monthTab) {
+          const sheet = book.getSheetByName(monthTab);
+          console.info('[slip-book] activate month tab', monthTab, !!sheet, book.getActiveSheet().getSheetName());
+          if (sheet) book.setActiveSheet(sheet);
+          console.info('[slip-book] after', book.getActiveSheet().getSheetName());
+        }
+      } catch {
+        // タブ選択に失敗しても閲覧・編集には影響しない
+      }
+    };
+    let monthTabDone = false;
+    console.info('[slip-book] init stage', univerAPI.getCurrentLifecycleStage());
+      console.info('[slip-book] stage', stage);
+    const lifecycle = univerAPI.addEvent(univerAPI.Event.LifeCycleChanged, ({ stage }) => {
+      if (!monthTabDone && stage >= univerAPI.Enum.LifecycleStages.Rendered) {
+        monthTabDone = true;
+        activateMonthTab();
+      }
+    });
+    if (univerAPI.getCurrentLifecycleStage() >= univerAPI.Enum.LifecycleStages.Rendered) {
+      monthTabDone = true;
+      activateMonthTab();
     }
     setApi(univerAPI);
     callbacks.current.onReady({ getSnapshot: () => (book.save() as unknown as WorkSlipBookSnapshot) ?? null });
@@ -75,6 +96,7 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnl
 
     return () => {
       window.clearTimeout(timer);
+      lifecycle.dispose();
       listener.dispose();
       bookRef.current = null;
       setApi(null);
