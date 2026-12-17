@@ -1,7 +1,7 @@
 import { test } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 
-test('dump2', async ({ page }) => {
+test.skip('dump2', async ({ page }) => {
   const logs: string[] = [];
   page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
   page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));

@@ -59,17 +59,13 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnl
         const monthTab = currentMonthTabName(names);
         if (monthTab) {
           const sheet = book.getSheetByName(monthTab);
-          console.info('[slip-book] activate month tab', monthTab, !!sheet, book.getActiveSheet().getSheetName());
           if (sheet) book.setActiveSheet(sheet);
-          console.info('[slip-book] after', book.getActiveSheet().getSheetName());
         }
       } catch {
         // タブ選択に失敗しても閲覧・編集には影響しない
       }
     };
     let monthTabDone = false;
-    console.info('[slip-book] init stage', univerAPI.getCurrentLifecycleStage());
-      console.info('[slip-book] stage', stage);
     const lifecycle = univerAPI.addEvent(univerAPI.Event.LifeCycleChanged, ({ stage }) => {
       if (!monthTabDone && stage >= univerAPI.Enum.LifecycleStages.Rendered) {
         monthTabDone = true;
