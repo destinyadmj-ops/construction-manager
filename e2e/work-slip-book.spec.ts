@@ -44,6 +44,33 @@ test('作業伝票ブック: 編集権限者はブック(Univer)が開く', asyn
   await expect(page.getByRole('button', { name: '保存 (Ctrl+S)' })).toBeDisabled();
 });
 
+test('作業伝票ブック: 開いた時に当月(日本時間)の作業伝票タブが選ばれている', async ({ page }) => {
+  const jst = new Date(Date.now() + 9 * 3600_000);
+  const tab = (offset: number) => {
+    const d = new Date(Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth() + offset, 1));
+    return `作業伝票${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月`;
+  };
+  const sheet = (id: string, name: string) => ({ id, name, rowCount: 100, columnCount: 26, cellData: {}, mergeData: [], columnData: {}, rowData: {} });
+  const book = {
+    ...snapshot,
+    sheetOrder: ['a', 'b', 'c'],
+    sheets: { a: sheet('a', tab(-1)), b: sheet('b', tab(0)), c: sheet('c', tab(1)) },
+  };
+  await mock(page, true);
+  await page.route('**/api/work-slip-book', (route) => route.fulfill({ json: { ok: true, meta, snapshot: book } }));
+  await page.goto('/site-ledger/work-slip-book');
+  await expect(page.getByTestId('work-slip-book-editor').locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+  const activeClass = (name: string) =>
+    page.evaluate((n) => {
+      const el = Array.from(document.querySelectorAll('*')).find((e) => e.children.length === 0 && e.textContent?.trim() === n);
+      let cur: Element | null = el ?? null;
+      for (let i = 0; cur && i < 4; i += 1, cur = cur.parentElement) if (/active/i.test(cur.className.toString())) return true;
+      return false;
+    }, name);
+  await expect.poll(() => activeClass(tab(0)), { timeout: 15_000 }).toBe(true);
+  expect(await activeClass(tab(-1))).toBe(false);
+});
+
 test('作業伝票ブック: 編集権限が無い人は入室できない', async ({ page }) => {
   await mock(page, false);
   await page.goto('/site-ledger/work-slip-book');

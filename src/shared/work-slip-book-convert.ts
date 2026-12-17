@@ -28,6 +28,19 @@ const CELL_NUMBER = 2;
 const CELL_BOOLEAN = 3;
 export const WORK_SLIP_BOOK_ID = 'work-slip-book';
 
+// 開いた時に選ぶタブ。「作業伝票2026年11月」形式で年月が今月(日本時間)のものを返す。無ければ null。
+export function currentMonthTabName(sheetNames: string[], now: Date = new Date()): string | null {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric' }).formatToParts(now);
+  const year = Number(parts.find((p) => p.type === 'year')?.value);
+  const month = Number(parts.find((p) => p.type === 'month')?.value);
+  return (
+    sheetNames.find((name) => {
+      const m = /^作業伝票(\d{4})年(\d{1,2})月$/.exec(name.normalize('NFKC').replace(/\s+/g, ''));
+      return !!m && Number(m[1]) === year && Number(m[2]) === month;
+    }) ?? null
+  );
+}
+
 // SheetJS は .xls の組み込み書式ID56を中国語環境の時刻書式で解釈する。日本語Excelでは m"月"d"日" なので置き換える。
 const LEGACY_PATTERNS: Record<string, string> = {
   '"上午/下午 "hh"時"mm"分"ss"秒 "': 'm"月"d"日"',
@@ -188,6 +201,31 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
     return found;
   };
 
+  // 数値セルの表示形式(日付など)は原本に合わせる。基準ブックのセルが別の形式のままだと日付がシリアル値(46333)で見えるため。他の書式は維持する。
+  const alignNumberFormat = (cell: RawCell, srcStyle: unknown) => {
+    const want = (srcStyle as { n?: { pattern?: unknown } } | undefined)?.n;
+    const wantPattern = typeof want?.pattern === 'string' ? want.pattern : null;
+    const baseStyle = (typeof cell.s === 'string' ? styles[cell.s] : undefined) as { n?: { pattern?: unknown } } | undefined;
+    const havePattern = typeof baseStyle?.n?.pattern === 'string' ? baseStyle.n.pattern : null;
+    if (wantPattern === havePattern) return;
+    const next: Record<string, unknown> = { ...(baseStyle ?? {}) };
+    if (wantPattern) next.n = { ...(baseStyle?.n ?? {}), pattern: wantPattern };
+    else delete next.n;
+    if (Object.keys(next).length === 0) {
+      delete cell.s;
+      return;
+    }
+    const json = JSON.stringify(next);
+    let key = keyByJson.get(json);
+    if (!key) {
+      while (`st${nextStyle}` in styles) nextStyle += 1;
+      key = `st${nextStyle}`;
+      styles[key] = next;
+      keyByJson.set(json, key);
+    }
+    cell.s = key;
+  };
+
   const idByName = new Map<string, string>();
   for (const id of out.sheetOrder) {
     const name = (out.sheets[id] as RawSheet | undefined)?.name;
@@ -231,6 +269,7 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
           if (s) cell.s = s;
         }
         for (const k of CONTENT_KEYS) if (srcCell[k] !== undefined) cell[k] = srcCell[k];
+        if (typeof srcCell.v === 'number' && srcCell.t !== CELL_BOOLEAN) alignNumberFormat(cell, src.styles?.[String(srcCell.s)]);
       }
     }
 

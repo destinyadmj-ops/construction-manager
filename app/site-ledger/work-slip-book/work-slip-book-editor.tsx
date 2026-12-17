@@ -5,7 +5,7 @@ import { createUniver, LocaleType, mergeLocales, CommandType } from '@univerjs/p
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import sheetsCoreJaJP from '@univerjs/preset-sheets-core/locales/ja-JP';
 import '@univerjs/preset-sheets-core/lib/index.css';
-import type { WorkSlipBookSnapshot } from '@/shared/work-slip-book-convert';
+import { currentMonthTabName, type WorkSlipBookSnapshot } from '@/shared/work-slip-book-convert';
 
 type UniverApi = ReturnType<typeof createUniver>['univerAPI'];
 
@@ -51,6 +51,14 @@ export default function WorkSlipBookEditor({ snapshot, onDirty, onReady, readOnl
     const book = univerAPI.createWorkbook(snapshot as never);
     bookRef.current = book;
     book.setEditable(!readOnlyRef.current);
+    // 開いた時は、今月(日本時間)の「作業伝票YYYY年M月」タブを選ぶ。無ければ従来どおり。
+    try {
+      const names = snapshot.sheetOrder.map((id) => (snapshot.sheets[id] as { name?: unknown } | undefined)?.name).filter((n): n is string => typeof n === 'string');
+      const monthTab = currentMonthTabName(names);
+      if (monthTab) book.getSheetByName(monthTab)?.activate();
+    } catch {
+      // タブ選択に失敗しても閲覧・編集には影響しない
+    }
     setApi(univerAPI);
     callbacks.current.onReady({ getSnapshot: () => (book.save() as unknown as WorkSlipBookSnapshot) ?? null });
 

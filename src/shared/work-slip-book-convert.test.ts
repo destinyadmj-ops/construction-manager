@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as XLSX from 'xlsx';
 import { readXlsStyles } from './xls-styles';
-import { mergeImportedValues, normalizeSnapshotFormats, sheetJsToSnapshot, snapshotToSheetJs, type WorkSlipBookSnapshot } from './work-slip-book-convert';
+import { currentMonthTabName, mergeImportedValues, normalizeSnapshotFormats, sheetJsToSnapshot, snapshotToSheetJs, type WorkSlipBookSnapshot } from './work-slip-book-convert';
 
 function sample(): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
@@ -92,7 +92,7 @@ type Sh = {
   mergeData: unknown;
   columnData: unknown;
   rowData: unknown;
-  cellData: Record<string, Record<string, { v?: unknown; s?: string }>>;
+  cellData: Record<string, Record<string, { v?: unknown; t?: number; s?: string }>>;
 };
 
 function bookSnap(): WorkSlipBookSnapshot {
@@ -165,6 +165,35 @@ test('取込マージ: 内容だけ更新し、書式・列幅・行高・結合
   assert.equal(s1.cellData[4], undefined);
   assert.equal(s1.rowCount, 40);
   assert.equal(s1.columnCount, 5);
+});
+
+test('開いた時の当月タブ: 日本時間の年月に一致する「作業伝票YYYY年M月」を選ぶ', () => {
+  const names = ['台帳（工藤用）', '作業伝票オリジナル', '作業伝票2026年10月', '作業伝票2026年11月', '作業伝票２０２６年１２月', '作業伝票2027年1月'];
+  assert.equal(currentMonthTabName(names, new Date('2026-11-15T03:00:00+09:00')), '作業伝票2026年11月');
+  assert.equal(currentMonthTabName(names, new Date('2026-11-30T23:59:00+09:00')), '作業伝票2026年11月');
+  assert.equal(currentMonthTabName(names, new Date('2026-12-01T00:00:00+09:00')), '作業伝票２０２６年１２月');
+  assert.equal(currentMonthTabName(names, new Date('2026-12-31T16:00:00Z')), '作業伝票2027年1月');
+  assert.equal(currentMonthTabName(names, new Date('2027-05-10T12:00:00+09:00')), null);
+});
+
+test('取込マージ: 数値セルの表示形式(日付)は原本に合わせ、他の書式は維持する', () => {
+  const base = bookSnap();
+  base.styles.big = { fs: 20 };
+  base.styles.date = { fs: 20, n: { pattern: 'm"月"d"日"' } };
+  const cells = (base.sheets.s1 as Sh).cellData;
+  cells[0][0] = { v: 'x', t: 1, s: 'big' };
+  cells[0][1] = { v: 1, t: 2, s: 'date' };
+  const imported = importedSnap();
+  imported.styles.d = { n: { pattern: 'm"月"d"日"' } };
+  const importedCells = (imported.sheets['sheet-1'] as Sh).cellData;
+  importedCells[0][0] = { v: 46333, t: 2, s: 'd' };
+  importedCells[0][1] = { v: 327945, t: 2 };
+
+  const merged = mergeImportedValues(base, imported);
+  const s1 = merged.sheets.s1 as Sh;
+  assert.deepEqual(merged.styles[s1.cellData[0][0].s ?? ''], { fs: 20, n: { pattern: 'm"月"d"日"' } });
+  assert.deepEqual(merged.styles[s1.cellData[0][1].s ?? ''], { fs: 20 });
+  assert.deepEqual(merged.styles.big, { fs: 20 });
 });
 
 test('取込マージ: 新規セルは書式を重複なく引き継ぎ、新しいシートは末尾に追加、ブックだけのシートは残す', () => {
