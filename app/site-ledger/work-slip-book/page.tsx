@@ -425,7 +425,7 @@ export default function WorkSlipBookPage() {
   const post = useCallback(
     async (url: string, init: RequestInit, done: string) => {
       setBusy(true);
-      setMsg(null);
+      setMsg(url.endsWith('/import') ? '取込中です。数十秒かかることがあります。画面を閉じずにお待ちください…' : null);
       setSharedMissing(false);
       try {
         const r = await fetch(url, init);
@@ -454,6 +454,29 @@ export default function WorkSlipBookPage() {
     fd.append('file', blob, f.name);
     if (gzipped) fd.append('encoding', 'gzip');
     void post('/api/work-slip-book/import', { method: 'POST', body: fd }, 'Excelで置き換えました。');
+  };
+
+  // 通常の <input type=file> は「前回開いたフォルダ」(共有フォルダ等)から開くため、読み込み待ちで固まることがある。
+  // showOpenFilePicker(id なし)は startIn の位置(デスクトップ)から開くので、対応環境ではそれを使い、未対応/失敗時は従来の入力へ戻す。
+  const openImportPicker = async () => {
+    const picker = (window as unknown as {
+      showOpenFilePicker?: (o: unknown) => Promise<Array<{ getFile: () => Promise<File> }>>;
+    }).showOpenFilePicker;
+    if (typeof picker !== 'function') {
+      fileRef.current?.click();
+      return;
+    }
+    try {
+      const [h] = await picker.call(window, {
+        startIn: 'desktop',
+        multiple: false,
+        types: [{ description: 'Excel', accept: { 'application/vnd.ms-excel': ['.xls'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } }],
+      });
+      if (h) void importExcelFile(await h.getFile());
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') return;
+      fileRef.current?.click();
+    }
   };
 
   // 共通のファイル選択ダイアログが共有フォルダ等で固まる環境向けに、ドロップでも取り込めるようにする
@@ -513,7 +536,7 @@ export default function WorkSlipBookPage() {
               if (f) void importExcelFile(f);
             }}
           />
-          <button type="button" className={btn} disabled={busy || !editing} onClick={() => fileRef.current?.click()}>Excelで置き換え</button>
+          <button type="button" className={btn} disabled={busy || !editing} onClick={() => void openImportPicker()}>Excelで置き換え</button>
           <button
             type="button"
             className={btn}
@@ -562,13 +585,13 @@ export default function WorkSlipBookPage() {
       {sharedMissing ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100" data-testid="work-slip-book-shared-missing">
           <span>このPCから共有フォルダ（\\192.168.0.210\guest\共有フォルダ）の「第32期作業伝票」を直接選んで作成できます。選択画面が固まる場合は、Excelファイルをこの画面へドラッグ&ドロップしてください。</span>
-          <button type="button" className={btn} disabled={busy} onClick={() => fileRef.current?.click()}>
+          <button type="button" className={btn} disabled={busy} onClick={() => void openImportPicker()}>
             このPCのExcelを選んで作成
           </button>
         </div>
       ) : null}
       <div className="text-[11px] text-zinc-500">
-        共有フォルダは取込元（一方向）で、このブックが正本です。保存すると現場台帳・関係会社へ自動反映されます。書式（フォント・色・罫線・塗り・列幅・固定行）は、ブックを初めて作るときに .xls から引き継ぎます。2回目以降の取り込みはセルの内容だけを更新し、列幅・行高・書式は維持します（Excel ダウンロードには書式は含まれません）。
+        Excelの取り込みは、ファイルをこの画面へドラッグ&ドロップしても行えます（選択画面が遅い場合に便利です）。共有フォルダは取込元（一方向）で、このブックが正本です。保存すると現場台帳・関係会社へ自動反映されます。書式（フォント・色・罫線・塗り・列幅・固定行）は、ブックを初めて作るときに .xls から引き継ぎます。2回目以降の取り込みはセルの内容だけを更新し、列幅・行高・書式は維持します（Excel ダウンロードには書式は含まれません）。
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden rounded-sm border border-zinc-200 dark:border-zinc-800">
@@ -590,7 +613,7 @@ export default function WorkSlipBookPage() {
             <button type="button" className={`${btn} ml-2`} disabled={busy} onClick={() => void post('/api/work-slip-book/import', { method: 'POST' }, '共有フォルダの作業伝票を取り込みました。')}>
               共有フォルダの作業伝票から作成
             </button>
-            <button type="button" className={`${btn} ml-2`} disabled={busy} onClick={() => fileRef.current?.click()}>
+            <button type="button" className={`${btn} ml-2`} disabled={busy} onClick={() => void openImportPicker()}>
               Excelファイルを選んで作成
             </button>
           </div>

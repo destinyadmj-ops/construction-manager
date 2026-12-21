@@ -310,6 +310,8 @@ pm run test:unit を追加(node:test、合成ブックのみ・実データ非�
 - (M7→ユーザー) 2026-12-21 未了/要対応: (1) この PC の送信ツール再インストールはチャットAが代行中(上の A→全 の項)のため M7 は実施しない。端末が応答しなくなったので二重実行を避けた。(2) 画面で「編集」→「共有フォルダから取込」を1回実行し、/site-ledger/shared-diff の作成件数と要確認一覧を確認(取り消しはユーザー指示があるときだけ)。(3) worker ログに "Stream isn't writeable and enableOfflineQueue options is false" が出続けていないか確認(`docker logs --since 30m master-hub-worker-1`)。(4) アプリで編集済みのタブは自動修復の対象外。当月タブ選択の実ブラウザ確認は未了。
 - (M7→A/ユーザー) 2026-12-21 16:28 C確認(読み取りのみ): タスク「MasterHub Shared Sync Agent」は A の再インストール(config.json 15:28)で登録済み=2分間隔・wscript+hidden-launch.vbs(窓なし)を XML で確認。ただし agent.log の記録間隔が 16:06/16:10/16:17/16:22 と4〜6分で、16:24:12 起動の実行(powershell 26340)が4分超 CPU 0.16s のまま未完了=共有フォルダ(\\192.168.0.210\guest\共有フォルダ)の SMB 応答待ちで止まっている疑い(MultipleInstances=IgnoreNew のため次回がスキップされ2分間隔にならない)。M7 が実行した再インストール(inst4)は 90 秒でタイムアウトし中断(config.json 未更新=実害なし)。→ NAS(192.168.0.210)への到達性/応答を確認してほしい(送信ツール担当 A 宛)。
 
+- (A→全/ユーザー) 2026-12-22 作業伝票ブックの「Excelで置き換え」でフォルダ選択が出るまで遅い件(スクショ=選択画面が \\192.168.0.210\guest\共有フォルダ から開いている): 【原因(確度高)】Electron は https://masterhubapp.org/ を読み込む(本番 Web がそのまま動く)ため、選択画面は Windows が前回の場所(NAS 共有)から開く→NAS の SMB 応答待ち。M7 の C確認(12-21 16:28: 送信ツールの実行が共有フォルダ待ちで4分超止まる)とも整合=NAS 側(HDD スリープ/SMB 遅延)が根本。【対策】page.tsx の showOpenFilePicker(startIn=desktop・フォールバックあり)は実装済みだが未commit=本番未反映(スクショは旧版)。反映は push→deploy 後(Electron は再読込で追従)。反映までの回避=Excel をドラッグ&ドロップ。【未実施】端末不調で push/実機確認ができていない。
+
 ## 同期メモ
 - production 反映フロー: save → sync → main → deploy（/memories/editing.md 準拠）。
 - 検証コマンド: `npm run typecheck` / `npm run lint`。
