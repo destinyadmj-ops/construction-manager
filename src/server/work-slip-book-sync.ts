@@ -11,7 +11,7 @@ import {
 import { hashAllTabs, planBookTabSync } from '@/shared/work-slip-book-sync';
 
 // 取込ロジックを変えた配備後に、同じ原本をもう1度処理させるために上げる。
-const BOOK_SYNC_LOGIC_VERSION = 2;
+const BOOK_SYNC_LOGIC_VERSION = 3;
 
 export type BookSyncResult =
   | { status: 'no-upload' | 'no-book' | 'unchanged' | 'conflict' }

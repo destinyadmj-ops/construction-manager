@@ -227,6 +227,11 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
   };
 
   const idByName = new Map<string, string>();
+  const isMissingStyle = (key: unknown) => {
+    if (key == null) return true;
+    const style = typeof key === 'string' ? styles[key] : undefined;
+    return style != null && typeof style === 'object' && Object.keys(style).every((k) => k === 'n');
+  };
   for (const id of out.sheetOrder) {
     const name = (out.sheets[id] as RawSheet | undefined)?.name;
     if (typeof name === 'string' && !idByName.has(name)) idByName.set(name, id);
@@ -261,8 +266,8 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
     for (const [r, srcRow] of Object.entries(srcSheet.cellData ?? {})) {
       for (const [c, srcCell] of Object.entries(srcRow)) {
         if (!hasContent(srcCell)) {
-          // 値の無い罫線・塗りだけのセルも、基準側に書式が無ければ原本のものを補う
-          if (srcCell.s == null || cells[r]?.[c]?.s != null) continue;
+          // 値の無い罫線・塗りだけのセルも、基準側に書式が無い(または表示形式だけ)なら原本のものを補う
+          if (srcCell.s == null || !isMissingStyle(cells[r]?.[c]?.s)) continue;
           const s = adoptStyle(srcCell.s);
           if (s) (cells[r] ??= {})[c] = { ...(cells[r]?.[c] ?? {}), s };
           continue;
@@ -270,8 +275,8 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
         const row = (cells[r] ??= {});
         let cell = row[c];
         if (!cell) cell = row[c] = {};
-        // 書式が未設定(過去の取込で書式が欠けた等)のセルには原本の書式を補う。既にある書式は維持する
-        if (cell.s == null) {
+        // 書式が未設定、または表示形式しか無い(過去の取込で他の書式が欠けた)セルには原本の書式を補う。それ以外は維持する
+        if (isMissingStyle(cell.s)) {
           const s = adoptStyle(srcCell.s);
           if (s) cell.s = s;
         }
