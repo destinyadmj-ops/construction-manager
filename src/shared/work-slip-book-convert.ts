@@ -260,11 +260,18 @@ export function mergeImportedValues(base: WorkSlipBookSnapshot, imported: WorkSl
 
     for (const [r, srcRow] of Object.entries(srcSheet.cellData ?? {})) {
       for (const [c, srcCell] of Object.entries(srcRow)) {
-        if (!hasContent(srcCell)) continue;
+        if (!hasContent(srcCell)) {
+          // 値の無い罫線・塗りだけのセルも、基準側に書式が無ければ原本のものを補う
+          if (srcCell.s == null || cells[r]?.[c]?.s != null) continue;
+          const s = adoptStyle(srcCell.s);
+          if (s) (cells[r] ??= {})[c] = { ...(cells[r]?.[c] ?? {}), s };
+          continue;
+        }
         const row = (cells[r] ??= {});
         let cell = row[c];
-        if (!cell) {
-          cell = row[c] = {};
+        if (!cell) cell = row[c] = {};
+        // 書式が未設定(過去の取込で書式が欠けた等)のセルには原本の書式を補う。既にある書式は維持する
+        if (cell.s == null) {
           const s = adoptStyle(srcCell.s);
           if (s) cell.s = s;
         }

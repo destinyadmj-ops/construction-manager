@@ -118,7 +118,7 @@ async function syncBookFromUploadSafely() {
   try {
     const result = await syncWorkSlipBookFromUpload();
     if (result.status === 'done') {
-      console.log(`[worker][book-sync] durationMs=${Date.now() - startedAt} synced=${result.synced.length} unchanged=${result.unchanged.length} skippedEdited=${result.skippedEdited.length}${result.warnings.length > 0 ? ` warnings=${JSON.stringify(result.warnings)}` : ''}`);
+      console.log(`[worker][book-sync] durationMs=${Date.now() - startedAt} synced=${result.synced.length} unchanged=${result.unchanged.length} repaired=${result.repaired.length} skippedEdited=${result.skippedEdited.length}${result.warnings.length > 0 ? ` warnings=${JSON.stringify(result.warnings)}` : ''}`);
     } else if (result.status === 'no-book' || result.status === 'conflict') {
       console.warn(`[worker][book-sync] skipped: ${result.status}`);
     }

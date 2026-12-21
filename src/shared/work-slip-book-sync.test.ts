@@ -87,3 +87,20 @@ test('ブックに無いタブは追加し、開始タブが原本に無けれ�
   assert.equal(none.snapshot, null);
   assert.equal(none.warnings.length, 1);
 });
+
+test('内容が同じタブでも書式(日付形式など)が欠けていれば原本から補い、欠けが無ければ何もしない', () => {
+  const current = book({ '台帳（工藤用）': { '0,0': 'a' }, 作業伝票2026年12月: { '0,0': 46361 } });
+  const imported = book({ '台帳（工藤用）': { '0,0': 'a' }, 作業伝票2026年12月: { '0,0': 46361 } });
+  imported.styles.d = { fs: 18, n: { pattern: 'm"月"d"日"' } };
+  (imported.sheets['sheet-2'] as { cellData: Record<string, Record<string, { s?: string }>> }).cellData[0][0].s = 'd';
+
+  const plan = planBookTabSync({ current, imported, baseline: hashAllTabs(current) });
+  assert.deepEqual(plan.repaired, ['作業伝票2026年12月']);
+  assert.ok(plan.snapshot);
+  const sheet = Object.values(plan.snapshot.sheets).find((s) => s.name === '作業伝票2026年12月') as { cellData: Record<string, Record<string, { s?: string }>> };
+  assert.deepEqual(plan.snapshot.styles[sheet.cellData[0][0].s ?? ''], { fs: 18, n: { pattern: 'm"月"d"日"' } });
+
+  const again = planBookTabSync({ current: plan.snapshot, imported, baseline: plan.baseline });
+  assert.deepEqual(again.repaired, []);
+  assert.equal(again.snapshot, null);
+});

@@ -55,12 +55,22 @@ export function hashAllTabs(snapshot: WorkSlipBookSnapshot): Record<string, stri
   return Object.fromEntries(sheetsOf(snapshot).map(({ name, sheet }) => [name, tabContentHash(sheet)]));
 }
 
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v,
+  );
+}
+
 export type BookTabSyncPlan = {
   /** 反映後のブック。変更が無ければ null */
   snapshot: WorkSlipBookSnapshot | null;
   synced: string[];
   unchanged: string[];
   skippedEdited: string[];
+  /** 内容は同じだが書式(表示形式・罫線・フォント)の欠けを原本から補ったタブ */
+  repaired: string[];
   /** 反映後の「最後に同期した内容」ハッシュ。スキップしたタブは以前の値のまま */
   baseline: Record<string, string>;
   warnings: string[];
@@ -73,7 +83,7 @@ export function planBookTabSync(input: {
 }): BookTabSyncPlan {
   const { current, imported } = input;
   const baseline: Record<string, string> = { ...(input.baseline ?? {}) };
-  const plan: BookTabSyncPlan = { snapshot: null, synced: [], unchanged: [], skippedEdited: [], baseline, warnings: [] };
+  const plan: BookTabSyncPlan = { snapshot: null, synced: [], unchanged: [], skippedEdited: [], repaired: [], baseline, warnings: [] };
 
   const importedSheets = sheetsOf(imported);
   const names = selectSyncTabNames(importedSheets.map((s) => s.name));
@@ -85,6 +95,7 @@ export function planBookTabSync(input: {
   const currentByName = new Map(sheetsOf(current).map((s) => [s.name, s]));
   const importedByName = new Map(importedSheets.map((s) => [s.name, s]));
   const syncIds: string[] = [];
+  const unchangedIds: Array<{ name: string; id: string }> = [];
 
   for (const name of names) {
     const src = importedByName.get(name)!;
@@ -99,6 +110,7 @@ export function planBookTabSync(input: {
     const currentHash = tabContentHash(dst.sheet);
     if (currentHash === importedHash) {
       plan.unchanged.push(name);
+      unchangedIds.push({ name, id: src.id });
       baseline[name] = importedHash;
       continue;
     }
@@ -114,13 +126,22 @@ export function planBookTabSync(input: {
   if (plan.skippedEdited.length > 0) {
     plan.warnings.push(`アプリ側で編集されている(または基準が未確定の)ためスキップしたタブ: ${plan.skippedEdited.join(' / ')}`);
   }
-  if (syncIds.length === 0) return plan;
+  if (syncIds.length === 0 && unchangedIds.length === 0) return plan;
 
+  // 内容が同じタブも一度合成し、書式が変わる(=欠けていた)場合だけ修復扱いにする
+  const mergeIds = [...syncIds, ...unchangedIds.map((u) => u.id)];
   const subset: WorkSlipBookSnapshot = {
     ...imported,
-    sheetOrder: syncIds,
-    sheets: Object.fromEntries(syncIds.map((id) => [id, imported.sheets[id]])),
+    sheetOrder: mergeIds,
+    sheets: Object.fromEntries(mergeIds.map((id) => [id, imported.sheets[id]])),
   };
-  plan.snapshot = mergeImportedValues(current, subset);
+  const merged = mergeImportedValues(current, subset);
+  const mergedByName = new Map(sheetsOf(merged).map((s) => [s.name, s]));
+  for (const { name } of unchangedIds) {
+    const before = currentByName.get(name)?.sheet.cellData;
+    const after = mergedByName.get(name)?.sheet.cellData;
+    if (stableJson(before) !== stableJson(after)) plan.repaired.push(name);
+  }
+  if (syncIds.length > 0 || plan.repaired.length > 0) plan.snapshot = merged;
   return plan;
 }

@@ -11,11 +11,11 @@ import {
 import { hashAllTabs, planBookTabSync } from '@/shared/work-slip-book-sync';
 
 // 取込ロジックを変えた配備後に、同じ原本をもう1度処理させるために上げる。
-const BOOK_SYNC_LOGIC_VERSION = 1;
+const BOOK_SYNC_LOGIC_VERSION = 2;
 
 export type BookSyncResult =
   | { status: 'no-upload' | 'no-book' | 'unchanged' | 'conflict' }
-  | { status: 'done'; synced: string[]; unchanged: string[]; skippedEdited: string[]; warnings: string[] };
+  | { status: 'done'; synced: string[]; unchanged: string[]; skippedEdited: string[]; repaired: string[]; warnings: string[] };
 
 // 会社PCから受信した作業伝票の「台帳（工藤用）」以降のタブを、アプリ内ブックへ反映する。アプリ側で編集されたタブは上書きしない。
 export async function syncWorkSlipBookFromUpload(): Promise<BookSyncResult> {
@@ -50,5 +50,5 @@ export async function syncWorkSlipBookFromUpload(): Promise<BookSyncResult> {
   }
   await writeSyncBaseline(plan.baseline);
   await markUploadSynced('slip', 'book', key);
-  return { status: 'done', synced: plan.synced, unchanged: plan.unchanged, skippedEdited: plan.skippedEdited, warnings: plan.warnings };
+  return { status: 'done', synced: plan.synced, unchanged: plan.unchanged, skippedEdited: plan.skippedEdited, repaired: plan.repaired, warnings: plan.warnings };
 }

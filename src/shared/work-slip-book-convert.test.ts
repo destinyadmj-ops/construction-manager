@@ -162,7 +162,7 @@ test('取込マージ: 内容だけ更新し、書式・列幅・行高・結合
   assert.deepEqual(s1.cellData[0][1], { v: 6, t: 2, s: 'b' });
   assert.deepEqual(s1.cellData[2][0], { s: 'b' });
   assert.equal(s1.cellData[2][1], undefined);
-  assert.equal(s1.cellData[4], undefined);
+  assert.deepEqual(merged.styles[s1.cellData[4][0].s ?? ''], { fs: 18 });
   assert.equal(s1.rowCount, 40);
   assert.equal(s1.columnCount, 5);
 });
@@ -194,6 +194,21 @@ test('取込マージ: 数値セルの表示形式(日付)は原本に合わせ�
   assert.deepEqual(merged.styles[s1.cellData[0][0].s ?? ''], { fs: 20, n: { pattern: 'm"月"d"日"' } });
   assert.deepEqual(merged.styles[s1.cellData[0][1].s ?? ''], { fs: 20 });
   assert.deepEqual(merged.styles.big, { fs: 20 });
+});
+
+test('取込マージ: 書式が欠けた既存セルには原本の書式(日付形式・罫線・フォント)を補い、既にある書式は維持する', () => {
+  const base = bookSnap();
+  const cells = (base.sheets.s1 as Sh).cellData;
+  cells[5] = { 0: { v: 1, t: 2 }, 1: { v: 2, t: 2, s: 'a' } };
+  const imported = importedSnap();
+  imported.styles.d = { fs: 18, bd: { b: { s: 1 } }, n: { pattern: 'm"月"d"日"' } };
+  const importedCells = (imported.sheets['sheet-1'] as Sh).cellData;
+  importedCells[5] = { 0: { v: 46333, t: 2, s: 'd' }, 1: { v: 46334, t: 2, s: 'd' } };
+
+  const merged = mergeImportedValues(base, imported);
+  const s1 = merged.sheets.s1 as Sh;
+  assert.deepEqual(merged.styles[s1.cellData[5][0].s ?? ''], { fs: 18, bd: { b: { s: 1 } }, n: { pattern: 'm"月"d"日"' } });
+  assert.deepEqual(merged.styles[s1.cellData[5][1].s ?? ''], { bl: 1, n: { pattern: 'm"月"d"日"' } });
 });
 
 test('取込マージ: 新規セルは書式を重複なく引き継ぎ、新しいシートは末尾に追加、ブックだけのシートは残す', () => {
