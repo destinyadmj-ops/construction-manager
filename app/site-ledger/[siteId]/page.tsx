@@ -250,7 +250,8 @@ export default function SiteLedgerDetailPage() {
   const [isSavingRule, setIsSavingRule] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
 
-  const { hasScheduleEditPermission: hasEditPermission } = useSchedulePermissions();
+  const { hasScheduleEditPermission: hasEditPermission, canGrantScheduleEdit } = useSchedulePermissions();
+  const canDeleteSite = !isMobile && canGrantScheduleEdit;
   const isDetailReadOnly = isMobile || !hasEditPermission;
   const canSave = useMemo(() => !isMobile && hasEditPermission && name.trim().length > 0 && !!siteId, [hasEditPermission, isMobile, name, siteId]);
   const canUploadPhotos = isMobile || hasEditPermission;
@@ -569,6 +570,23 @@ export default function SiteLedgerDetailPage() {
     [loadTimeClocks, siteId],
   );
 
+  const removeSite = useCallback(async () => {
+    if (!siteId || !canDeleteSite) return;
+    const label = name.trim() || siteId;
+    if (!window.confirm(`現場「${label}」を削除します。よろしいですか？\n（削除した現場名は、予定の同期で自動的に再作成されません）`)) return;
+    setStatusMsg(null);
+    try {
+      const r = await fetch(`/api/sites/${encodeURIComponent(siteId)}`, { method: 'DELETE' });
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? `HTTP ${r.status}`);
+      }
+      router.push(listHref);
+    } catch (e) {
+      setStatusMsg(e instanceof Error ? `削除に失敗: ${e.message}` : '削除に失敗しました');
+    }
+  }, [canDeleteSite, listHref, name, router, siteId]);
+
   const save = useCallback(async () => {
     if (!siteId) return;
     const nm = name.trim();
@@ -696,6 +714,15 @@ export default function SiteLedgerDetailPage() {
             >
               一覧へ戻る
             </button>
+            {canDeleteSite ? (
+              <button
+                type="button"
+                onClick={() => void removeSite()}
+                className="rounded-md border border-red-200 bg-white/60 px-2 py-1 text-[11px] text-red-600 hover:bg-red-50 dark:border-red-900 dark:bg-black/60 dark:text-red-400 dark:hover:bg-red-950"
+              >
+                この現場を削除
+              </button>
+            ) : null}
             {!isMobile && hasEditPermission ? (
               <button
                 type="button"

@@ -3,7 +3,7 @@ import { listVisibleScheduleUsers } from '@/server/schedule-user-order';
 import { loadSharedWorkTableForReport, normalizeKey, normalizeUserKey, toYmdLocal } from '@/server/shared-excel-sync';
 import { hasSyncOriginMeta, isAppEditedSyncMeta } from '@/shared/shared-sync-protection';
 import { classifySiteName, expandSiteNameParts, type SiteNameClass } from '@/shared/site-name-class';
-import { readAutoCreateLog, isSiteAutoCreateEnabled, siteAutoCreateKey, type AutoCreateLogEntry } from '@/server/site-auto-create';
+import { readAutoCreateLog, readSuppressedAutoCreateNames, isSiteAutoCreateEnabled, siteAutoCreateKey, type AutoCreateLogEntry } from '@/server/site-auto-create';
 
 // 原本(作業表☆)とアプリの週予定の差分レポート(読み取り専用)。DB は一切変更しない。
 
@@ -321,11 +321,12 @@ export async function createSharedSyncDiffReport(input: {
     entries,
     range,
   });
-  const [existingSites, autoCreated] = await Promise.all([
+  const [existingSites, autoCreated, suppressedNames] = await Promise.all([
     prisma.site.findMany({ where: { kind: input.kind }, select: { name: true } }),
     readAutoCreateLog(input.kind),
+    readSuppressedAutoCreateNames(input.kind),
   ]);
-  const siteNames = buildSiteNameReview({ rows: loaded.extraction.rows, existingSiteNames: existingSites.map((site) => site.name) });
+  const siteNames = buildSiteNameReview({ rows: loaded.extraction.rows, existingSiteNames: [...existingSites.map((site) => site.name), ...suppressedNames] });
   const originalNames = loaded.extraction.rows.flatMap((row) => row.entries.flatMap((entry) => expandSiteNameParts(entry.siteName)));
   const similarGroups = buildSimilarSiteGroups({ ledgerNames: existingSites.map((site) => site.name), originalNames });
   return { source: { fileName: loaded.fileName, mtimeMs: loaded.mtimeMs, kind: loaded.source }, range, ...diff, siteNames, autoCreated: autoCreated.slice(-100), similarGroups };

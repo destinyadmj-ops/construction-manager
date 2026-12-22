@@ -1,5 +1,6 @@
 // 週予定(作業表☆)の項目名を「現場として確実」「要確認」「現場ではない語」に分類する純粋関数。
-// 現場の自動作成(既定有効、SHARED_SYNC_AUTO_CREATE_SITES=0 で停止)は「確実」だけを対象にし、迷うものは作らず要確認へ回す。
+// 現場の自動作成(既定有効、SHARED_SYNC_AUTO_CREATE_SITES=0 で停止)は「確実」だけを対象にする。
+// 入力された名前は原則として現場とみなす(休み系は除く・数字だけ/1文字は要確認)。不要な現場は現場詳細から削除できる。
 
 export type SiteNameClass = 'certain' | 'uncertain' | 'non-site';
 
@@ -36,27 +37,30 @@ const NON_SITE_EXACT = new Set(
 
 const CIRCLED_NUMBER = /[\u2460-\u2487\u24EA\u2776-\u277F\u3251-\u325F\u32B1-\u32BF]/;
 
-function isUnbalancedParens(name: string): boolean {
-  const open = (name.match(/[(（]/g) ?? []).length;
-  const close = (name.match(/[)）]/g) ?? []).length;
-  return open !== close;
-}
-
-function stripParenBlocks(name: string): string {
-  let out = '';
-  let depth = 0;
-  for (const ch of name) {
-    if (ch === '(' || ch === '（') depth += 1;
-    else if ((ch === ')' || ch === '）') && depth > 0) depth -= 1;
-    else if (depth === 0) out += ch;
-  }
-  return out;
-}
-
 const PAREN_BLOCK = /[(（]([^()（）]*)[)）]/g;
 const ANNOTATION_PAREN = /^\s*\d{1,2}\s*[\/月]\s*\d{1,2}|\d\s*(?:時|分|:)|休み|特あり|予定|午前|午後|変更|確認|済|^\s*仮\s*$/;
 const TIME_PREFIX = /^\d{1,2}(?::\d{2}|時(?:\d{1,2}分|半)?)\s*/;
 const LIST_DELIMITER = /[、,，・\/／]/;
+const TRAILING_TIME = /\s*(?:\d{1,2}:\d{2}|\d{1,2}時(?:\d{1,2}分|半)?)\s*$/;
+
+// 括弧の外にある区切り文字で分ける(括弧内の列は別処理)。
+function splitTopLevel(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of text) {
+    if (ch === '(' || ch === '（') depth += 1;
+    else if ((ch === ')' || ch === '）') && depth > 0) depth -= 1;
+    if (depth === 0 && LIST_DELIMITER.test(ch)) {
+      out.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  out.push(current);
+  return out.map((part) => part.trim()).filter(Boolean);
+}
 
 // セル内の1項目を「現場台帳に載せる現場名」へ展開する(表示名は変えない)。
 // 丸数字以降・日付/時刻/休み等の括弧注記・数字範囲を除き、〜の経路と括弧内の店舗列を現場ごとに分ける。展開が無ければ元の名前だけを返す。
@@ -81,10 +85,31 @@ export function expandSiteNameParts(rawName: string): string[] {
       if (!piece.replace(TIME_PREFIX, '').trim()) index += 1;
       continue;
     }
-    const listed = piece.match(/^(.+?)[(（]([^()（）]+)[)）]$/);
+    const cleaned = piece.replace(TRAILING_TIME, '').trim();
+    if (!cleaned) continue;
+    const listed = cleaned.match(/^(.+?)[(（]([^()（）]+)[)）]$/);
     const stores = listed ? listed[2]!.split(LIST_DELIMITER).map((store) => store.trim()).filter(Boolean) : [];
-    if (listed && stores.length >= 2) parts.push(...stores.map((store) => `${listed[1]!.trim()}${store}`));
-    else parts.push(piece);
+    if (listed && stores.length >= 2) {
+      parts.push(...stores.map((store) => `${listed[1]!.trim()}${store}`));
+      continue;
+    }
+    const fragments = splitTopLevel(cleaned);
+    if (fragments.length <= 1) {
+      parts.push(cleaned);
+      continue;
+    }
+    // 「NFプラザ1,2,3」のように数字だけの断片は直前の名前の末尾の数字と差し替える
+    let previous = '';
+    for (const fragment of fragments) {
+      if (/^\d+$/.test(fragment) && /[^\d]\d+$/.test(previous)) {
+        const next = previous.replace(/\d+$/, fragment);
+        parts.push(next);
+        previous = next;
+      } else {
+        parts.push(fragment);
+        previous = fragment;
+      }
+    }
   }
   const unique = Array.from(new Set(parts));
   if (unique.length === 1 && unique[0] === original) return unique;
@@ -98,13 +123,6 @@ export function classifySiteName(rawName: string): SiteNameClassification {
   if (NON_SITE_EXACT.has(compact)) return { kind: 'non-site', reason: '現場ではない語(休み・会議など)' };
   if (/(休み|休暇)$/.test(compact) || /^(有給|有休)/.test(compact)) return { kind: 'non-site', reason: '現場ではない語(休み系)' };
 
-  if (/[~〜～]/.test(name)) return { kind: 'uncertain', reason: '〜でつないだ移動・続き(現場を2つ含む可能性)' };
-  if (isUnbalancedParens(rawName.normalize('NFKC'))) return { kind: 'uncertain', reason: '括弧が閉じていない' };
-  if (CIRCLED_NUMBER.test(rawName)) return { kind: 'uncertain', reason: '丸数字(階・番号などの注記の可能性)' };
-  if (/[(（]\s*\d{1,2}\s*[\/月]\s*\d{1,2}/.test(name)) return { kind: 'uncertain', reason: '括弧内に日付(注記の可能性)' };
-  if (/[(（][^)）]*[、,，・\/／][^)）]*[)）]/.test(name)) return { kind: 'uncertain', reason: '括弧内に複数の名前(1現場か複数現場か)' };
-  if (/^\d{1,2}\s*[:時]/.test(name) || /\d{1,2}:\d{2}/.test(name)) return { kind: 'uncertain', reason: '時刻つき(予定・会議の可能性)' };
-  if (/^\d+$/.test(compact) || [...compact].length <= 2) return { kind: 'uncertain', reason: '短すぎる/数字だけ' };
-  if (/[、,，・\/／]/.test(stripParenBlocks(name))) return { kind: 'uncertain', reason: '区切り文字を含む(複数名の可能性)' };
+  if (/^\d+$/.test(compact) || [...compact].length <= 1) return { kind: 'uncertain', reason: '短すぎる/数字だけ' };
   return { kind: 'certain', reason: '' };
 }

@@ -1,6 +1,7 @@
 import { prisma } from '@/server/db/prisma';
 import { canCurrentUserEditSchedule, isMobileRequest } from '@/server/auth/schedule-edit';
 import { requireUserManager } from '@/server/auth/user-admin';
+import { suppressAutoCreateName } from '@/server/site-auto-create';
 import { expectedCountForMonth } from '@/shared/pace';
 
 export const runtime = 'nodejs';
@@ -142,7 +143,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   }
 
   try {
+    const target = await prisma.site.findUnique({ where: { id }, select: { name: true, kind: true } });
     await prisma.site.delete({ where: { id } });
+    // 削除した現場の名前を同期が自動で作り直さないよう記録する
+    if (target) await suppressAutoCreateName(target.kind, target.name);
     return Response.json({ ok: true });
   } catch (e) {
     return Response.json(

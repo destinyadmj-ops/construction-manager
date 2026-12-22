@@ -28,6 +28,40 @@ export function siteAutoCreateLogKey(kind: Kind) {
   return logKey(kind);
 }
 
+// 現場詳細から削除された名前。同期が同じ名前を見ても自動で作り直さない(手動の追加はできる)。
+function suppressedKey(kind: Kind) {
+  return `site-auto-create:suppressed:${kind.toLowerCase()}`;
+}
+
+export async function readSuppressedAutoCreateNames(kind: Kind): Promise<string[]> {
+  try {
+    const row = await prisma.userUiSetting.findUnique({
+      where: { userId_key: { userId: GLOBAL_UI_SETTINGS_USER_ID, key: suppressedKey(kind) } },
+      select: { value: true },
+    });
+    return Array.isArray(row?.value) ? (row.value as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+// 削除を妨げないよう、保存に失敗しても例外にしない。
+export async function suppressAutoCreateName(kind: Kind, name: string): Promise<void> {
+  try {
+    const names = await readSuppressedAutoCreateNames(kind);
+    if (names.some((existing) => siteAutoCreateKey(existing) === siteAutoCreateKey(name))) return;
+    const value = [...names, name].slice(-LOG_LIMIT) as unknown as Prisma.InputJsonValue;
+    await prisma.userUiSetting.upsert({
+      where: { userId_key: { userId: GLOBAL_UI_SETTINGS_USER_ID, key: suppressedKey(kind) } },
+      create: { userId: GLOBAL_UI_SETTINGS_USER_ID, key: suppressedKey(kind), value },
+      update: { value },
+      select: { id: true },
+    });
+  } catch (error) {
+    console.warn('[site] 削除した現場名の記録を保存できませんでした:', error instanceof Error ? error.message : error);
+  }
+}
+
 // 表記ゆれ(全角半角・大小・空白・読み仮名括弧)を同じ名前として束ねるキー
 export function siteAutoCreateKey(name: string): string {
   return normalizeSiteLookupKey(name).replace(/\s+/g, '').toLocaleLowerCase('ja-JP');
@@ -97,6 +131,8 @@ export async function ensureAutoCreatedSites(input: {
   const existingKeys = new Set((await prisma.site.findMany({ where: { kind: input.kind }, select: { name: true } })).map((site) => siteAutoCreateKey(site.name)));
   // 統合で消えた現場の旧名も「既にある名前」として扱い、旧名の現場を作り直さない
   for (const alias of await readSiteAliases(input.kind)) existingKeys.add(siteAutoCreateKey(alias.name));
+  // 現場詳細から削除された名前も作り直さない
+  for (const name of await readSuppressedAutoCreateNames(input.kind)) existingKeys.add(siteAutoCreateKey(name));
   const plan = planAutoCreateSites({ names: input.names, hasMatch: (name) => existingKeys.has(siteAutoCreateKey(name)) });
   let toCreate = plan.toCreate;
   let pending = 0;

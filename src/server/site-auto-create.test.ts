@@ -13,22 +13,11 @@ before(async () => {
   diff = await import('./shared-sync-diff');
 });
 
-test('現場名の分類: 確実 / 要確認 / 現場ではない語', () => {
-  for (const name of ['新宿3トイレ', '院友会館', '魁力屋(一之江店)', '北新宿君嶋ビル']) assert.equal(classifySiteName(name).kind, 'certain', name);
-  for (const name of [
-    '院友会館~事務所',
-    'さわやか(',
-    'ペニンシュラ⑦~⑨①⑳',
-    '新宿3コンコース(11/29分)',
-    'さわやか(函南、長泉、沼学)',
-    'かつや(伊勢原・綾瀬・相模大野)',
-    '14:00~WEB会議',
-    '長滝・伊東父',
-    '立川',
-    '3',
-  ]) {
-    assert.equal(classifySiteName(name).kind, 'uncertain', name);
+test('現場名の分類: 入力された名前は現場、数字だけ・1文字は要確認、休み系は現場ではない', () => {
+  for (const name of ['新宿3トイレ', '院友会館', '魁力屋(一之江店)', '北新宿君嶋ビル', 'プラチナタワー', '立川', 'さわやか(', '院友会館~事務所', '長滝・伊東父']) {
+    assert.equal(classifySiteName(name).kind, 'certain', name);
   }
+  for (const name of ['3', '7', 'あ']) assert.equal(classifySiteName(name).kind, 'uncertain', name);
   for (const name of ['休み', '希望休み', '会食', '夜', '植松(チョチョ休み)']) {
     // 括弧つきの「休み」注記は名前全体が休みではないため、現場名として扱う(要確認側)
     if (name.includes('(')) continue;
@@ -61,6 +50,21 @@ test('現場名の展開: 〜の経路・括弧内の店舗列・注記を現場
   assert.deepEqual(expandSiteNameParts('魁力屋(一之江店)'), ['魁力屋(一之江店)']);
   assert.deepEqual(expandSiteNameParts('さわやか('), ['さわやか(']);
   assert.deepEqual(expandSiteNameParts('休み'), ['休み']);
+  // 区切り文字(、 , ・ / )で並んだ項目は各々現場として扱い、末尾の時刻は除く
+  assert.deepEqual(expandSiteNameParts('NFプラザ1,2,3'), ['NFプラザ1', 'NFプラザ2', 'NFプラザ3']);
+  assert.deepEqual(expandSiteNameParts('第二登栄定期清掃・院友会館'), ['第二登栄定期清掃', '院友会館']);
+  assert.deepEqual(expandSiteNameParts('巣鴨信用金庫ガラス本館/別館'), ['巣鴨信用金庫ガラス本館', '別館']);
+  assert.deepEqual(expandSiteNameParts('みらいソーシャル空調フィルター11:00'), ['みらいソーシャル空調フィルター']);
+  assert.deepEqual(expandSiteNameParts('プラチナタワー定期'), ['プラチナタワー定期']);
+});
+
+test('削除した現場名: 記録した名前は自動作成の計画から除かれる', () => {
+  const suppressed = new Set(['プラチナタワー定期'].map((name) => auto.siteAutoCreateKey(name)));
+  const plan = auto.planAutoCreateSites({
+    names: ['プラチナタワー定期', 'プラチナタワー照明'],
+    hasMatch: (name) => suppressed.has(auto.siteAutoCreateKey(name)),
+  });
+  assert.deepEqual(plan.toCreate, ['プラチナタワー照明']);
 });
 
 test('自動作成は既定で有効で、環境変数で明示的に止めたときだけ動かない', () => {
